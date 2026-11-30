@@ -19,8 +19,10 @@ import {
 } from "./auto-compact-state.ts";
 import type { PluginSettingsHandle } from "./settings.ts";
 
-const INITIAL_EPOCH = 0 as const;
-const EPOCH_STEP = 1 as const;
+/** Per-run invalidation flag flipped when a thread becomes active or forgotten mid-read. */
+interface ActiveIdleCheck {
+  stale: boolean;
+}
 
 /** Minimal transport contract consumed by `AutoCompactor` so smoke checks need no SDK stub. */
 export type AutoCompactorClient = Pick<
@@ -34,15 +36,14 @@ export type AutoCompactorClient = Pick<
 >;
 
 /**
- * Coordinates per-thread locking, monotonic lifecycle epochs against active/
- * delete TOCTOU races, and idle-only `threads.compact` execution across `agy`
+ * Coordinates per-thread locking, per-run invalidation against active/delete
+ * TOCTOU races, and idle-only `threads.compact` execution across `agy`
  * threads; exported for deterministic smoke verification.
  */
 export class AutoCompactor {
   private readonly lifecycle: AbortController;
-  private readonly inFlight = new Set<string>();
+  private readonly inFlight = new Map<string, ActiveIdleCheck>();
   private readonly pendingIdle = new Set<string>();
-  private readonly threadEpoch = new Map<string, number>();
   private readonly store: ThreadAutoCompactStore;
   private readonly client: AutoCompactorClient;
 
@@ -60,23 +61,23 @@ export class AutoCompactor {
   /** Aborts in-flight SDK calls and releases per-thread tracking on plugin unload. */
   dispose(): void {
     this.lifecycle.abort();
+    for (const active of this.inFlight.values()) {
+      active.stale = true;
+    }
     this.inFlight.clear();
     this.pendingIdle.clear();
-    this.threadEpoch.clear();
     this.store.clear();
   }
 
-  /** Advances the thread epoch so any in-flight idle read fails closed after archive/delete. */
+  /** Marks any in-flight idle read stale and drops tracked state after archive/delete. */
   forgetThread(threadId: string): void {
-    this.bumpEpoch(threadId);
-    this.pendingIdle.delete(threadId);
+    this.invalidateInFlight(threadId);
     this.store.delete(threadId);
   }
 
   /** Cancels deferred idle replays and invalidates in-flight idle reads when a new turn starts. */
   handleThreadActive(threadId: string): void {
-    this.bumpEpoch(threadId);
-    this.pendingIdle.delete(threadId);
+    this.invalidateInFlight(threadId);
   }
 
   /** Evaluates an idle transition for opt-in between-turn compaction only. */
@@ -95,35 +96,25 @@ export class AutoCompactor {
     await this.runIdleWithLock(thread.id);
   }
 
-  /** Increments a thread's lifecycle epoch only while a check or stored state exists. */
-  private bumpEpoch(threadId: string): void {
-    if (this.inFlight.has(threadId) || this.threadEpoch.has(threadId)) {
-      this.threadEpoch.set(
-        threadId,
-        (this.threadEpoch.get(threadId) ?? INITIAL_EPOCH) + EPOCH_STEP,
-      );
+  /** Flags the active idle check stale and drops any queued idle replay for `threadId`. */
+  private invalidateInFlight(threadId: string): void {
+    const active = this.inFlight.get(threadId);
+    if (active !== undefined) {
+      active.stale = true;
     }
-  }
-
-  /** Verifies no active/archive/delete transition occurred since the idle check started. */
-  private isEpochCurrent(threadId: string, expectedEpoch: number): boolean {
-    return (
-      !this.lifecycle.signal.aborted &&
-      (this.threadEpoch.get(threadId) ?? INITIAL_EPOCH) === expectedEpoch
-    );
+    this.pendingIdle.delete(threadId);
   }
 
   /** Serializes per-thread idle checks and replays any deferred idle event once unlocked. */
   private async runIdleWithLock(threadId: string): Promise<void> {
-    this.inFlight.add(threadId);
+    const check: ActiveIdleCheck = { stale: false };
+    this.inFlight.set(threadId, check);
     try {
-      await this.evaluateIdleThread(threadId);
+      await this.evaluateIdleThread(threadId, check);
     } finally {
       this.inFlight.delete(threadId);
       if (!this.lifecycle.signal.aborted && this.pendingIdle.delete(threadId)) {
         void this.runIdleWithLock(threadId);
-      } else if (this.store.peek(threadId) === null) {
-        this.threadEpoch.delete(threadId);
       }
     }
   }
@@ -145,16 +136,18 @@ export class AutoCompactor {
   }
 
   /** Compacts an idle thread that finished a turn above the opt-in threshold. */
-  private async evaluateIdleThread(threadId: string): Promise<void> {
+  private async evaluateIdleThread(
+    threadId: string,
+    check: ActiveIdleCheck,
+  ): Promise<void> {
     const startedAt = Date.now();
-    const epoch = this.threadEpoch.get(threadId) ?? INITIAL_EPOCH;
     try {
       const read = await readIdleContext(
         this.client,
         threadId,
         this.lifecycle.signal,
       );
-      if (!this.isEpochCurrent(threadId, epoch)) {
+      if (this.lifecycle.signal.aborted || check.stale) {
         return;
       }
       if (read.kind === "below-threshold") {
@@ -176,10 +169,7 @@ export class AutoCompactor {
         awaitingDropOrNewTurn: state.awaitingDropOrNewTurn,
         lastAttemptedTurnSeq: state.lastAttemptedIdleTurnSeq,
       });
-      if (
-        decision.action !== DECISION_COMPACT ||
-        !this.isEpochCurrent(threadId, epoch)
-      ) {
+      if (decision.action !== DECISION_COMPACT) {
         return;
       }
       // Latch before dispatch so a slow timeout or queued idle replay cannot double-compact.

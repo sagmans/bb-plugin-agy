@@ -42,7 +42,7 @@ export class AgyAccountProbeError extends Error {
 }
 
 /** Dependencies injectable by smoke scenarios to verify race and failure paths. */
-export interface AntigravityDialectDeps {
+export interface HostUsageReaderDeps {
   readonly resolveCommand?: (command: string) => Promise<string | null>;
   readonly readUsage?: (
     command: string,
@@ -137,7 +137,7 @@ function toHostUsagePayload(result: ProviderUsageResult): HostUsagePayload {
  * unsettled-probe coalescing, failed-probe eviction, and completion-time TTL.
  */
 export function createHostUsageReader(
-  deps: AntigravityDialectDeps = {},
+  deps: HostUsageReaderDeps = {},
 ): () => Promise<HostUsagePayload> {
   const resolveCommand = deps.resolveCommand ?? defaultResolveCommand;
   const readUsage = deps.readUsage ?? readAgyUsage;
@@ -192,7 +192,7 @@ export function createHostUsageReader(
  * calls cannot bypass `UsageSource`'s manual-refresh and cooldown gates.
  */
 export function createAntigravityDialect(
-  deps: Pick<AntigravityDialectDeps, "resolveCommand"> = {},
+  deps: Pick<HostUsageReaderDeps, "resolveCommand"> = {},
 ): AcpDialect {
   const resolveCommand = deps.resolveCommand ?? defaultResolveCommand;
 
