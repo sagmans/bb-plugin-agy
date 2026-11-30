@@ -1,9 +1,9 @@
 /**
  * Registers Google Antigravity (`agy`) as a first-class BB agent harness,
- * attaches its `provider-usage.v1` quota source, and enforces configurable
- * auto-compaction (mid-turn with automatic continuation and between turns when
- * idle) so threads, pickers, `/compact`, native skills, and usage surfaces
- * behave identically to built-in BB providers.
+ * attaches its manual-only `provider-usage.v1` quota source, and wires opt-in
+ * idle-only auto-compaction so threads, pickers, `/compact`, native skills,
+ * and usage surfaces behave cleanly without background polling or synthetic
+ * mid-turn continuation loops.
  */
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";

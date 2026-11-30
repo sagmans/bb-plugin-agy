@@ -1,4 +1,9 @@
-/** Bounds read-only idle reconciliation so a transient RPC failure cannot consume its only notification. */
+/**
+ * Bounds read-only idle reconciliation so a transient RPC failure does not
+ * skip an opt-in idle compaction, while short-circuiting immediately when
+ * auto-compaction is disabled.
+ */
+
 import { setTimeout as delay } from "node:timers/promises";
 import type { AutoCompactorClient } from "./auto-compact.ts";
 import {
@@ -52,7 +57,11 @@ class IdleReadRetry extends Error {
   }
 }
 
-/** A missing usage reading permits a plain continuation only after fresh history and eligibility checks. */
+/**
+ * Reads settings, usage, event history, and live thread state for an idle
+ * check, returning early with zero extra loopback RPCs when auto-compaction
+ * is disabled.
+ */
 export async function readIdleContext(
   client: AutoCompactorClient,
   threadId: string,
@@ -68,19 +77,18 @@ export async function readIdleContext(
         SETTINGS_READ,
         AUTO_COMPACT_READ_TIMEOUT_MS,
       );
-      const usage =
-        threshold === null
-          ? null
-          : await client.readContextUsage(threadId).catch((error: unknown) => {
-              if (
-                signal.aborted ||
-                (attempt < MAX_ATTEMPTS && isTransientReadError(error))
-              )
-                throw error;
-              client.logCheckError(threadId, startedAt, error);
-              return null;
-            });
-      // Recheck stops and queued messages after optional usage reads and backoff.
+      if (threshold === null) {
+        return {
+          threshold: null,
+          usage: null,
+          activity: null,
+          liveThread: null,
+        };
+      }
+      const usage = await client.readContextUsage(threadId);
+      if (usage === null || usage.usedTokens < threshold) {
+        return { threshold, usage, activity: null, liveThread: null };
+      }
       const [activity, liveThread] = await Promise.all([
         client.readRecentActivity(threadId),
         client.readLiveThread(threadId),

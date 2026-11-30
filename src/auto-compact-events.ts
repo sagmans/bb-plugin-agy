@@ -1,16 +1,11 @@
 /**
- * Parses and merges non-delta thread event windows into deterministic turn,
- * tool, and compaction boundary summaries so threshold decisions remain pure
- * and never race live tool executions or user-initiated stops.
+ * Parses and merges non-delta thread event windows into deterministic turn and
+ * compaction boundary summaries so opt-in idle compaction decisions stay pure
+ * and never re-compact after manual `/compact`, context clears, or user stops.
  */
 
 import { z } from "zod";
-import {
-  AUTO_COMPACT_AGENT_ONLY_VISIBILITY,
-  AUTO_COMPACT_MESSAGE_PREFIX,
-  AUTO_COMPACT_TEXT_BLOCK_TYPE,
-  PROVIDER_ID,
-} from "./constants.ts";
+import { AUTO_COMPACT_TEXT_BLOCK_TYPE } from "./constants.ts";
 
 const ZERO_COUNT = 0 as const;
 const FIRST_EVENT_INDEX = 0 as const;
@@ -18,15 +13,9 @@ const SINGLE_BLOCK_COUNT = 1 as const;
 const EMPTY_TURN_STATUS = "" as const;
 const COMMAND_RESOURCE_KIND = "command" as const;
 const USER_INITIATOR = "user" as const;
-const STEER_TARGET_KIND = "steer" as const;
 const COMPACT_COMMAND_NAME = "compact" as const;
 const COMPACT_COMMAND_TEXT = "/compact" as const;
 const COMPACTION_SKIPPED_WARNING = "compaction-skipped" as const;
-
-/** Non-tool SDK `ThreadItem` variants safe to steer around without aborting tools. */
-const REASONING_ITEM_TYPE = "reasoning" as const;
-const AGENT_MESSAGE_ITEM_TYPE = "agentMessage" as const;
-const USER_MESSAGE_ITEM_TYPE = "userMessage" as const;
 const COMPACTION_ITEM_TYPE = "contextCompaction" as const;
 
 const TURN_STARTED_EVENT = "turn/started" as const;
@@ -38,35 +27,16 @@ const THREAD_CONTEXT_CLEARED_EVENT = "thread/context/cleared" as const;
 const CONTEXT_USAGE_UPDATED_EVENT =
   "thread/contextWindowUsage/updated" as const;
 const CLIENT_TURN_REQUESTED_EVENT = "client/turn/requested" as const;
-const CLIENT_TURN_REJECTED_EVENT = "client/turn/rejected" as const;
 const THREAD_INTERRUPTED_EVENT = "system/thread/interrupted" as const;
 const PROVIDER_WARNING_EVENT = "provider/warning" as const;
 
 const REQUEST_KIND_COMPACT = "compact" as const;
-const REQUEST_KIND_YIELD_STEER = "yield-steer" as const;
 const REQUEST_KIND_USER = "user" as const;
 
 type ClientRequestKind =
   | typeof REQUEST_KIND_COMPACT
-  | typeof REQUEST_KIND_YIELD_STEER
   | typeof REQUEST_KIND_USER
   | null;
-
-interface ClassifiedClientRequest {
-  readonly kind: ClientRequestKind;
-  readonly requestId: string | undefined;
-}
-
-/**
- * Item types that represent model output, user text, or compaction rather than
- * an executing tool; steering during these avoids aborting live commands or edits.
- */
-const NON_TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
-  REASONING_ITEM_TYPE,
-  AGENT_MESSAGE_ITEM_TYPE,
-  USER_MESSAGE_ITEM_TYPE,
-  COMPACTION_ITEM_TYPE,
-]);
 
 /**
  * Turn and compaction lifecycle events queried independently from high-volume
@@ -78,14 +48,13 @@ export const AUTO_COMPACT_BOUNDARY_EVENT_TYPES = [
   THREAD_COMPACTED_EVENT,
   THREAD_CONTEXT_CLEARED_EVENT,
   CLIENT_TURN_REQUESTED_EVENT,
-  CLIENT_TURN_REJECTED_EVENT,
   THREAD_INTERRUPTED_EVENT,
   PROVIDER_WARNING_EVENT,
 ] as const;
 
 /**
- * Tool item lifecycle events queried strictly disjoint from boundary and usage
- * queries so the item window budget tracks open tools without noise.
+ * Item lifecycle events queried strictly disjoint from boundary and usage
+ * queries so compaction turns remain recognizable without unbounded history scans.
  */
 export const AUTO_COMPACT_ITEM_EVENT_TYPES = [
   ITEM_STARTED_EVENT,
@@ -118,7 +87,6 @@ const warningDataSchema = z.object({
 const clientRequestBlockSchema = z.object({
   type: z.string(),
   text: z.string().optional(),
-  visibility: z.string().optional(),
   mentions: z
     .array(
       z.object({
@@ -132,21 +100,10 @@ const clientRequestBlockSchema = z.object({
 });
 
 const clientTurnRequestedDataSchema = z.object({
-  requestId: z.string().optional(),
   // Accept any string so future SDK initiators never break `/compact` parsing
   // while still failing closed on any non-`"user"` initiator.
   initiator: z.string().optional(),
-  target: z
-    .object({
-      kind: z.string(),
-    })
-    .optional(),
   input: z.array(clientRequestBlockSchema).optional(),
-  originPluginId: z.string().nullable().optional(),
-});
-
-const clientTurnRejectedDataSchema = z.object({
-  requestId: z.string(),
 });
 
 /** Decouples pure event-window inspection from full SDK database row types. */
@@ -156,7 +113,7 @@ export interface RecentThreadEvent {
   readonly data?: unknown;
 }
 
-/** Captures sequence watermarks needed to prevent stale or duplicate triggers. */
+/** Captures sequence watermarks needed to prevent stale or duplicate idle triggers. */
 export interface RecentThreadActivity {
   readonly latestSeq: number;
   readonly latestTurnStartedSeq: number | null;
@@ -167,12 +124,8 @@ export interface RecentThreadActivity {
   readonly latestCompactionBoundarySeq: number;
   readonly latestUsageEventSeq: number;
   readonly latestUserRequestSeq: number;
-  readonly latestYieldSteerSeq: number;
-  /** Malformed rejections also cancel recovery when their target cannot be established. */
-  readonly latestRejectedYieldSteerSeq: number;
   readonly latestInterruptedSeq: number;
   readonly isCompactionTurn: boolean;
-  readonly hasOpenToolExecution: boolean;
 }
 
 /**
@@ -191,7 +144,7 @@ export function mergeRecentThreadEvents(
   return Array.from(bySeq.values()).sort((left, right) => right.seq - left.seq);
 }
 
-/** Identifies standalone `/compact` commands so they never reset user-turn counters. */
+/** Identifies standalone `/compact` commands so they never re-arm idle auto-compaction. */
 function isCompactClientRequest(
   blocks: readonly z.infer<typeof clientRequestBlockSchema>[],
 ): boolean {
@@ -212,77 +165,23 @@ function isCompactClientRequest(
   );
 }
 
-/** Matches plugin-authored agent-only control blocks without coupling to full prose. */
-function hasAgentOnlyTextPrefix(
-  blocks: readonly z.infer<typeof clientRequestBlockSchema>[],
-): boolean {
-  return blocks.some(
-    (block) =>
-      block.type === AUTO_COMPACT_TEXT_BLOCK_TYPE &&
-      block.visibility === AUTO_COMPACT_AGENT_ONLY_VISIBILITY &&
-      block.text?.startsWith(AUTO_COMPACT_MESSAGE_PREFIX) === true,
-  );
-}
-
-/**
- * Isolates real user prompts, `/compact` requests, and protocol-level plugin
- * yield steers (`originPluginId` + `target.kind === "steer"` + agent-only prefix)
- * from continuations so only human prompts reset loop counters and non-steer
- * turns never trigger yield recovery.
- */
-function classifyClientRequest(data: unknown): ClassifiedClientRequest {
+/** Separates real human prompts from `/compact` and non-user requests. */
+function classifyClientRequest(data: unknown): ClientRequestKind {
   const parsed = clientTurnRequestedDataSchema.safeParse(data);
   if (!parsed.success) {
-    return { kind: null, requestId: undefined };
+    return null;
   }
-  const { requestId, originPluginId, target, initiator } = parsed.data;
   const blocks = parsed.data.input ?? [];
   if (isCompactClientRequest(blocks)) {
-    return { kind: REQUEST_KIND_COMPACT, requestId };
+    return REQUEST_KIND_COMPACT;
   }
-  if (originPluginId === PROVIDER_ID) {
-    const isYieldSteer =
-      target?.kind === STEER_TARGET_KIND && hasAgentOnlyTextPrefix(blocks);
-    return {
-      kind: isYieldSteer ? REQUEST_KIND_YIELD_STEER : null,
-      requestId,
-    };
+  if (
+    parsed.data.initiator !== undefined &&
+    parsed.data.initiator !== USER_INITIATOR
+  ) {
+    return null;
   }
-  if (hasAgentOnlyTextPrefix(blocks)) {
-    return { kind: null, requestId };
-  }
-  if (initiator !== undefined && initiator !== USER_INITIATOR) {
-    return { kind: null, requestId };
-  }
-  return { kind: REQUEST_KIND_USER, requestId };
-}
-
-/**
- * Prevents steering while a tool item started in the active turn is unfinished;
- * fails closed when an `item/started` payload cannot be parsed.
- */
-function inspectTurnItemEvent(
-  event: RecentThreadEvent,
-  acc: ActivityAccumulator,
-): void {
-  const parsed = itemEventDataSchema.safeParse(event.data);
-  if (!parsed.success) {
-    if (event.type === ITEM_STARTED_EVENT) {
-      acc.hasOpenToolExecution = true;
-    }
-    return;
-  }
-  const { id, type } = parsed.data.item;
-  if (type === COMPACTION_ITEM_TYPE) {
-    acc.isCompactionTurn = true;
-  }
-  if (event.type === ITEM_COMPLETED_EVENT) {
-    acc.completedItemIds.add(id);
-    return;
-  }
-  if (!acc.completedItemIds.has(id) && !NON_TOOL_ITEM_TYPES.has(type)) {
-    acc.hasOpenToolExecution = true;
-  }
+  return REQUEST_KIND_USER;
 }
 
 /**
@@ -309,18 +208,13 @@ interface ActivityAccumulator {
   latestCompactionBoundarySeq: number;
   latestUsageEventSeq: number;
   latestUserRequestSeq: number;
-  latestYieldSteerSeq: number;
-  latestRejectedYieldSteerSeq: number;
   latestInterruptedSeq: number;
   latestCompactRequestSeq: number;
-  insideCurrentTurn: boolean;
+  insideLatestTurn: boolean;
   isCompactionTurn: boolean;
-  hasOpenToolExecution: boolean;
-  readonly completedItemIds: Set<string>;
-  readonly rejectedRequestIds: Set<string>;
 }
 
-/** Closes the active-turn item window once a prior `turn/completed` boundary is reached. */
+/** Records a turn-completion boundary and closes item scanning for prior turns. */
 function recordTurnCompleted(
   event: RecentThreadEvent,
   acc: ActivityAccumulator,
@@ -331,20 +225,28 @@ function recordTurnCompleted(
       seq: event.seq,
       status: parsed.success ? parsed.data.status : EMPTY_TURN_STATUS,
     };
+    return;
   }
-  acc.insideCurrentTurn = false;
+  acc.insideLatestTurn = false;
 }
 
-/**
- * Separates user prompts, manual `/compact` requests, and unrejected plugin
- * yield steers so only human prompts reset loop counters and rejected steers
- * never falsely trigger post-yield resumption.
- */
+/** Marks the newest completed turn as a compaction turn when it emitted a compaction item. */
+function inspectTurnItemEvent(
+  event: RecentThreadEvent,
+  acc: ActivityAccumulator,
+): void {
+  const parsed = itemEventDataSchema.safeParse(event.data);
+  if (parsed.success && parsed.data.item.type === COMPACTION_ITEM_TYPE) {
+    acc.isCompactionTurn = true;
+  }
+}
+
+/** Records human prompt and standalone `/compact` watermarks from client turn requests. */
 function recordClientRequest(
   event: RecentThreadEvent,
   acc: ActivityAccumulator,
 ): void {
-  const { kind, requestId } = classifyClientRequest(event.data);
+  const kind = classifyClientRequest(event.data);
   if (kind === REQUEST_KIND_USER) {
     acc.latestUserRequestSeq = Math.max(acc.latestUserRequestSeq, event.seq);
   } else if (kind === REQUEST_KIND_COMPACT) {
@@ -352,42 +254,10 @@ function recordClientRequest(
       acc.latestCompactRequestSeq,
       event.seq,
     );
-  } else if (kind === REQUEST_KIND_YIELD_STEER) {
-    if (requestId !== undefined && acc.rejectedRequestIds.has(requestId)) {
-      acc.latestRejectedYieldSteerSeq = Math.max(
-        acc.latestRejectedYieldSteerSeq,
-        event.seq,
-      );
-      return;
-    }
-    acc.latestYieldSteerSeq = Math.max(acc.latestYieldSteerSeq, event.seq);
   }
 }
 
-/**
- * Records rejected turn request ids in descending order so a rejected mid-turn
- * yield steer is excluded before its older `client/turn/requested` row is read;
- * malformed rejections fail closed against pending yields.
- */
-function recordClientRejected(
-  event: RecentThreadEvent,
-  acc: ActivityAccumulator,
-): void {
-  const parsed = clientTurnRejectedDataSchema.safeParse(event.data);
-  if (parsed.success) {
-    acc.rejectedRequestIds.add(parsed.data.requestId);
-    return;
-  }
-  acc.latestRejectedYieldSteerSeq = Math.max(
-    acc.latestRejectedYieldSteerSeq,
-    event.seq,
-  );
-}
-
-/**
- * Stops active-turn tool inspection once descending traversal crosses a turn
- * boundary while keeping boundary, usage, and request watermarks current.
- */
+/** Reduces one newest-first event into the turn and compaction boundary accumulator. */
 function recordRecentEvent(
   event: RecentThreadEvent,
   acc: ActivityAccumulator,
@@ -401,14 +271,14 @@ function recordRecentEvent(
   switch (event.type) {
     case TURN_STARTED_EVENT:
       acc.latestTurnStartedSeq ??= event.seq;
-      acc.insideCurrentTurn = false;
+      acc.insideLatestTurn = false;
       return;
     case TURN_COMPLETED_EVENT:
       recordTurnCompleted(event, acc);
       return;
     case ITEM_STARTED_EVENT:
     case ITEM_COMPLETED_EVENT:
-      if (acc.insideCurrentTurn) {
+      if (acc.insideLatestTurn) {
         inspectTurnItemEvent(event, acc);
       }
       return;
@@ -421,9 +291,6 @@ function recordRecentEvent(
     case CLIENT_TURN_REQUESTED_EVENT:
       recordClientRequest(event, acc);
       return;
-    case CLIENT_TURN_REJECTED_EVENT:
-      recordClientRejected(event, acc);
-      return;
     default:
       return;
   }
@@ -431,7 +298,7 @@ function recordRecentEvent(
 
 /**
  * Reduces a descending (`order: "desc"`) non-delta event window into the
- * boundary facts required for safe mid-turn and post-turn compaction decisions.
+ * boundary facts required for safe idle-only compaction decisions.
  */
 export function analyzeRecentThreadEvents(
   events: readonly RecentThreadEvent[],
@@ -442,15 +309,10 @@ export function analyzeRecentThreadEvents(
     latestCompactionBoundarySeq: ZERO_COUNT,
     latestUsageEventSeq: ZERO_COUNT,
     latestUserRequestSeq: ZERO_COUNT,
-    latestYieldSteerSeq: ZERO_COUNT,
-    latestRejectedYieldSteerSeq: ZERO_COUNT,
     latestInterruptedSeq: ZERO_COUNT,
     latestCompactRequestSeq: ZERO_COUNT,
-    insideCurrentTurn: true,
+    insideLatestTurn: true,
     isCompactionTurn: false,
-    hasOpenToolExecution: false,
-    completedItemIds: new Set<string>(),
-    rejectedRequestIds: new Set<string>(),
   };
   for (const event of events) {
     recordRecentEvent(event, acc);
@@ -471,10 +333,7 @@ export function analyzeRecentThreadEvents(
     latestCompactionBoundarySeq: acc.latestCompactionBoundarySeq,
     latestUsageEventSeq: acc.latestUsageEventSeq,
     latestUserRequestSeq: acc.latestUserRequestSeq,
-    latestYieldSteerSeq: acc.latestYieldSteerSeq,
-    latestRejectedYieldSteerSeq: acc.latestRejectedYieldSteerSeq,
     latestInterruptedSeq: acc.latestInterruptedSeq,
     isCompactionTurn: acc.isCompactionTurn || pendingCompactRequest,
-    hasOpenToolExecution: acc.hasOpenToolExecution,
   };
 }

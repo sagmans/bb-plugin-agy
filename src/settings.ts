@@ -21,14 +21,14 @@ import {
 const MANUAL_USAGE_SETTING_LABEL = "Manual quota refresh" as const;
 const MANUAL_USAGE_SETTING_DESCRIPTION =
   "Allow explicit Refresh actions in Provider usage to run `agy -p /usage` (5-minute cooldown after a successful read). Background polling is always disabled." as const;
-const ENABLED_SETTING_LABEL = "Auto-compact threads" as const;
+const ENABLED_SETTING_LABEL = "Auto-compact idle threads" as const;
 const ENABLED_SETTING_DESCRIPTION =
-  "Automatically compact Antigravity threads when context usage reaches the token threshold and continue active sessions without pausing." as const;
+  "Opt-in: compact idle Antigravity threads between turns once context usage reaches the token threshold. Never steers active turns or sends synthetic continuation prompts; manual /compact stays available." as const;
 const THRESHOLD_SETTING_LABEL = "Auto-compact token threshold" as const;
 const THRESHOLD_SETTING_DESCRIPTION =
   `Token ceiling (${AUTO_COMPACT_TOKEN_THRESHOLD_MIN.toLocaleString(AUTO_COMPACT_TOKEN_LOCALE)} to ` +
-  `${AUTO_COMPACT_TOKEN_THRESHOLD_MAX.toLocaleString(AUTO_COMPACT_TOKEN_LOCALE)}) that triggers automatic ` +
-  "compaction on Antigravity threads. Active sessions yield at a safe step boundary, compact, and automatically continue running.";
+  `${AUTO_COMPACT_TOKEN_THRESHOLD_MAX.toLocaleString(AUTO_COMPACT_TOKEN_LOCALE)}) that triggers idle ` +
+  "between-turn compaction on Antigravity threads when Auto-compact idle threads is enabled.";
 
 /** Registers all user-tunable plugin settings once per server lifecycle. */
 export function definePluginSettings(bb: BbPluginApi) {

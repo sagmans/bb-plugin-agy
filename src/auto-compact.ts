@@ -1,38 +1,22 @@
 /**
- * Enforces a configurable token cap on Antigravity (`agy`) threads because the
- * `agy` CLI exposes no native setting to lower its backend compaction ceiling.
- * Compacts active sessions mid-turn and immediately continues them via
- * `compactFirst` + agent-only continuation so work never stops or pauses, and
- * compacts idle threads between turns without restarting the ACP process.
+ * Coordinates opt-in idle-only context compaction on Antigravity (`agy`)
+ * threads between turns without restarting the ACP process and without ever
+ * steering active turns or sending synthetic continuation prompts.
  */
 
 import type { AutoCompactSdkClient } from "./auto-compact-client.ts";
-import type { RecentThreadActivity } from "./auto-compact-events.ts";
 import { readIdleContext } from "./auto-compact-idle-read.ts";
 import {
-  ACTIVE_THREAD_STATUS,
-  AUTO_COMPACT_MODE_IDLE,
-  AUTO_COMPACT_MODE_MID_TURN,
-  type AutoCompactExpectedStatus,
   type AutoCompactThreadCandidate,
-  type ContextUsageSnapshot,
   DECISION_COMPACT,
   evaluateAutoCompactDecision,
-  evaluatePostYieldDecision,
-  hasPersistedMidTurnYield,
-  IDLE_THREAD_STATUS,
   isEligibleAutoCompactThread,
-  POST_YIELD_ACTION_CANCEL,
-  POST_YIELD_ACTION_COMPACT_CONTINUE,
-  type PostYieldDecisionInput,
 } from "./auto-compact-policy.ts";
 import {
   syncStateWithActivity,
   type ThreadAutoCompactState,
   ThreadAutoCompactStore,
 } from "./auto-compact-state.ts";
-
-const ONE_COUNT = 1 as const;
 
 /** Minimal transport contract consumed by `AutoCompactor` so smoke checks need no SDK stub. */
 export type AutoCompactorClient = Pick<
@@ -41,18 +25,14 @@ export type AutoCompactorClient = Pick<
   | "readLiveThread"
   | "readContextUsage"
   | "readRecentActivity"
-  | "sendMidTurnYield"
-  | "sendCompactAndContinue"
-  | "sendResumeWithoutCompact"
   | "sendIdleCompact"
-  | "logYieldCancelled"
   | "logCheckError"
 >;
 
 /**
- * Coordinates per-thread locking, live-state re-verification, safe mid-turn
- * yield + continuation, and idle compaction across `agy` threads; exported for
- * deterministic smoke verification.
+ * Coordinates per-thread locking, live-state re-verification, and idle-only
+ * `threads.compact` execution across `agy` threads; exported for deterministic
+ * smoke verification.
  */
 export class AutoCompactor {
   private readonly lifecycle: AbortController;
@@ -86,39 +66,18 @@ export class AutoCompactor {
     this.store.delete(threadId);
   }
 
-  /** Drops queued idle replays and stale in-flight yields when a new active turn starts. */
+  /** Drops queued idle replays as soon as the user starts a new active turn. */
   handleThreadActive(threadId: string): void {
     this.pendingIdle.delete(threadId);
-    this.store.clearPendingYield(threadId);
   }
 
-  /** Clears active and in-flight yields on failure so later turns are never hijacked. */
-  handleThreadFailed(threadId: string): void {
-    this.store.clearPendingYield(threadId);
-  }
-
-  /** Evaluates active-turn events for safe mid-turn yield without wiping deferred idle checks. */
-  async handleThreadEvents(thread: AutoCompactThreadCandidate): Promise<void> {
-    if (
-      this.lifecycle.signal.aborted ||
-      !isEligibleAutoCompactThread(thread, ACTIVE_THREAD_STATUS) ||
-      this.inFlight.has(thread.id)
-    ) {
-      return;
-    }
-    await this.withThreadLock(thread.id, () =>
-      this.evaluateActiveThread(thread.id),
-    );
-  }
-
-  /** Evaluates an idle transition: compacts+continues a yielded turn or compacts idle state. */
+  /** Evaluates an idle transition for opt-in between-turn compaction only. */
   async handleThreadIdle(thread: AutoCompactThreadCandidate): Promise<void> {
     if (this.lifecycle.signal.aborted) {
       return;
     }
-    if (!isEligibleAutoCompactThread(thread, IDLE_THREAD_STATUS)) {
+    if (!isEligibleAutoCompactThread(thread)) {
       this.pendingIdle.delete(thread.id);
-      this.store.clearPendingYield(thread.id);
       return;
     }
     if (this.inFlight.has(thread.id)) {
@@ -158,11 +117,10 @@ export class AutoCompactor {
     }
   }
 
-  /** Confirms the live thread is still eligible and forgets archived or deleted threads. */
+  /** Confirms the live thread is still idle and forgets archived or deleted threads. */
   private isLiveThreadEligible(
     threadId: string,
     liveThread: AutoCompactThreadCandidate | null,
-    expectedStatus: AutoCompactExpectedStatus,
   ): boolean {
     if (
       liveThread === null ||
@@ -172,305 +130,59 @@ export class AutoCompactor {
       this.forgetThread(threadId);
       return false;
     }
-    return isEligibleAutoCompactThread(liveThread, expectedStatus);
+    return isEligibleAutoCompactThread(liveThread);
   }
 
-  /**
-   * Short-circuits sub-threshold active turns without querying event logs or
-   * allocating LRU state, and snapshots `yieldGeneration` before awaiting reads
-   * so mid-check turn transitions cannot steer a newer turn with stale activity.
-   */
-  private async prepareActiveCompactionContext(
-    threadId: string,
-    threshold: number,
-  ): Promise<{
-    readonly state: ThreadAutoCompactState;
-    readonly activity: RecentThreadActivity;
-    readonly usage: ContextUsageSnapshot;
-    readonly yieldGeneration: number;
-  } | null> {
-    const usage = await this.client.readContextUsage(threadId);
-    if (this.lifecycle.signal.aborted || usage === null) {
-      return null;
-    }
-    if (usage.usedTokens < threshold) {
-      this.store.clearAwaitingDrop(threadId);
-      return null;
-    }
-    const state = this.store.ensure(threadId, Date.now());
-    const yieldGeneration = state.yieldGeneration;
-    const [activity, liveThread] = await Promise.all([
-      this.client.readRecentActivity(threadId),
-      this.client.readLiveThread(threadId),
-    ]);
-    if (
-      !this.isCurrentState(threadId, state) ||
-      state.yieldGeneration !== yieldGeneration ||
-      !this.isLiveThreadEligible(threadId, liveThread, ACTIVE_THREAD_STATUS)
-    ) {
-      return null;
-    }
-    syncStateWithActivity(state, activity);
-    return { state, activity, usage, yieldGeneration };
-  }
-
-  /** Steers an active turn at a safe step boundary once context reaches the configured cap. */
-  private async evaluateActiveThread(threadId: string): Promise<void> {
+  /** Compacts an idle thread that finished a turn above the opt-in threshold. */
+  private async evaluateIdleThread(threadId: string): Promise<void> {
     const startedAt = Date.now();
     try {
-      const threshold = await this.client.readActiveThreshold(threadId);
+      const { threshold, usage, activity, liveThread } = await readIdleContext(
+        this.client,
+        threadId,
+        this.lifecycle.signal,
+      );
       if (
+        this.lifecycle.signal.aborted ||
         threshold === null ||
-        this.store.hasPendingYield(threadId, Date.now())
+        usage === null
       ) {
         return;
       }
-      const context = await this.prepareActiveCompactionContext(
-        threadId,
-        threshold,
-      );
-      if (context === null) {
+      if (usage.usedTokens < threshold) {
+        this.store.clearAwaitingDrop(threadId);
         return;
       }
+      if (
+        activity === null ||
+        !this.isLiveThreadEligible(threadId, liveThread)
+      ) {
+        return;
+      }
+      const state = this.store.ensure(threadId);
+      syncStateWithActivity(state, activity);
       const decision = evaluateAutoCompactDecision({
-        mode: AUTO_COMPACT_MODE_MID_TURN,
         enabled: true,
         threshold,
-        usedTokens: context.usage.usedTokens,
-        activity: context.activity,
-        awaitingDropOrNewTurn: context.state.awaitingDropOrNewTurn,
-        lastAttemptedTurnSeq: context.state.lastAttemptedMidTurnSeq,
-        consecutiveAutoCompactions: context.state.consecutiveAutoCompactions,
+        usedTokens: usage.usedTokens,
+        activity,
+        awaitingDropOrNewTurn: state.awaitingDropOrNewTurn,
+        lastAttemptedTurnSeq: state.lastAttemptedIdleTurnSeq,
       });
       if (decision.action !== DECISION_COMPACT) {
         return;
       }
-      await this.dispatchMidTurnYield(
+      await this.client.sendIdleCompact(
         threadId,
-        context.state,
-        context.yieldGeneration,
-        context.activity.latestSeq,
         decision.turnSeq,
-        context.usage,
+        usage,
         threshold,
       );
+      if (this.isCurrentState(threadId, state)) {
+        this.store.markAttempted(threadId, state, decision.turnSeq);
+      }
     } catch (error) {
       this.client.logCheckError(threadId, startedAt, error);
-    }
-  }
-
-  /**
-   * Steers an active turn to yield, pinning `lastAttemptedMidTurnSeq` so a
-   * non-steerable turn never retries at event cadence while committing
-   * `pendingYield` only if delivered immediately without intervening turn changes.
-   */
-  private async dispatchMidTurnYield(
-    threadId: string,
-    state: ThreadAutoCompactState,
-    yieldGeneration: number,
-    latestSeq: number,
-    turnSeq: number,
-    usage: ContextUsageSnapshot,
-    threshold: number,
-  ): Promise<void> {
-    this.store.checkpoint(threadId, state, {
-      lastAttemptedMidTurnSeq: turnSeq,
-    });
-    const delivered = await this.client.sendMidTurnYield(
-      threadId,
-      turnSeq,
-      usage,
-      threshold,
-    );
-    if (
-      delivered &&
-      this.isCurrentState(threadId, state) &&
-      state.yieldGeneration === yieldGeneration
-    ) {
-      state.pendingYield = {
-        steerSeq: latestSeq,
-        startedAtMs: Date.now(),
-      };
-    }
-  }
-
-  /**
-   * Settles both in-memory and persisted yields after checking fresh idle
-   * history, even if settings changed or a transient read failed.
-   */
-  private async evaluateIdleThread(
-    threadId: string,
-    recoveryOnly = false,
-  ): Promise<void> {
-    const startedAt = Date.now();
-    try {
-      const {
-        threshold,
-        usage: freshUsage,
-        activity,
-        liveThread,
-      } = await readIdleContext(this.client, threadId, this.lifecycle.signal);
-      if (
-        this.lifecycle.signal.aborted ||
-        !this.isLiveThreadEligible(threadId, liveThread, IDLE_THREAD_STATUS)
-      ) {
-        return;
-      }
-      const claimed = this.store.takePendingYield(threadId, Date.now());
-      if (claimed !== null) {
-        if (!this.isCurrentState(threadId, claimed.state)) {
-          return;
-        }
-        await this.settleYieldedTurn(threadId, claimed.state, {
-          activity,
-          yieldSteerSeq: Math.max(
-            claimed.pending.steerSeq,
-            activity.latestYieldSteerSeq,
-          ),
-          usage: freshUsage,
-          threshold,
-        });
-        return;
-      }
-      if (hasPersistedMidTurnYield(activity)) {
-        const state = this.store.ensure(threadId, Date.now());
-        await this.settleYieldedTurn(threadId, state, {
-          activity,
-          yieldSteerSeq: activity.latestYieldSteerSeq,
-          usage: freshUsage,
-          threshold,
-        });
-        return;
-      }
-      if (recoveryOnly) {
-        const state = this.store.ensure(threadId, Date.now());
-        this.store.settleAttempt(
-          threadId,
-          state,
-          state.lastAttemptedMidTurnSeq,
-        );
-        return;
-      }
-      await this.runNormalIdleCompaction(
-        threadId,
-        activity,
-        freshUsage,
-        threshold,
-      );
-    } catch (error) {
-      this.client.logCheckError(threadId, startedAt, error);
-    }
-  }
-
-  /** Reconciles missed idle notifications only for steers recorded before dispatch. */
-  async recoverYield(threadId: string): Promise<void> {
-    if (!this.lifecycle.signal.aborted && !this.inFlight.has(threadId)) {
-      await this.withThreadLock(threadId, () =>
-        this.evaluateIdleThread(threadId, true),
-      );
-    }
-  }
-
-  /**
-   * Single settlement path for both in-memory and persisted mid-turn yields so
-   * activity sync, loop caps, duplicate-idle guards, and post-await state checks
-   * cannot diverge.
-   */
-  private async settleYieldedTurn(
-    threadId: string,
-    state: ThreadAutoCompactState,
-    input: Omit<PostYieldDecisionInput, "consecutiveAutoCompactions">,
-  ): Promise<void> {
-    syncStateWithActivity(state, input.activity);
-    const turnSeq =
-      input.activity.latestTurnStartedSeq ??
-      state.lastAttemptedMidTurnSeq ??
-      input.yieldSteerSeq;
-    const previousAttempt = state.lastAttemptedIdleTurnSeq;
-    if (previousAttempt !== null && previousAttempt >= turnSeq) {
-      return;
-    }
-    const decision = evaluatePostYieldDecision({
-      ...input,
-      consecutiveAutoCompactions: state.consecutiveAutoCompactions,
-    });
-    if (decision.action === POST_YIELD_ACTION_CANCEL) {
-      this.store.settleAttempt(threadId, state, state.lastAttemptedMidTurnSeq, {
-        awaitingDropOrNewTurn:
-          state.awaitingDropOrNewTurn && !decision.rearmDrop,
-      });
-      this.client.logYieldCancelled(threadId);
-      return;
-    }
-    // A send can outlive its caller. Reserve it before the SDK can accept it.
-    if (decision.action === POST_YIELD_ACTION_COMPACT_CONTINUE) {
-      this.store.settleAttempt(threadId, state, turnSeq, {
-        consecutiveAutoCompactions:
-          state.consecutiveAutoCompactions + ONE_COUNT,
-        awaitingDropOrNewTurn: true,
-      });
-      await this.client.sendCompactAndContinue(
-        threadId,
-        decision.usage,
-        decision.threshold,
-        state.consecutiveAutoCompactions,
-      );
-      return;
-    }
-    this.store.settleAttempt(threadId, state, turnSeq);
-    const delivered = await this.client.sendResumeWithoutCompact(
-      threadId,
-      decision.reason,
-    );
-    if (!this.isCurrentState(threadId, state)) return;
-    if (!delivered) {
-      // BB confirmed the queued control was removed, so a later idle can retry.
-      this.store.checkpoint(threadId, state, {
-        lastAttemptedIdleTurnSeq: previousAttempt,
-      });
-    } else if (decision.rearmDrop) {
-      this.store.checkpoint(threadId, state, { awaitingDropOrNewTurn: false });
-    }
-  }
-
-  /** Compacts an idle thread that finished a turn above threshold on its own. */
-  private async runNormalIdleCompaction(
-    threadId: string,
-    activity: RecentThreadActivity,
-    usage: ContextUsageSnapshot | null,
-    threshold: number | null,
-  ): Promise<void> {
-    if (threshold === null || usage === null) {
-      return;
-    }
-    if (usage.usedTokens < threshold) {
-      this.store.clearAwaitingDrop(threadId);
-      return;
-    }
-    const state = this.store.ensure(threadId, Date.now());
-    syncStateWithActivity(state, activity);
-    const decision = evaluateAutoCompactDecision({
-      mode: AUTO_COMPACT_MODE_IDLE,
-      enabled: true,
-      threshold,
-      usedTokens: usage.usedTokens,
-      activity,
-      awaitingDropOrNewTurn: state.awaitingDropOrNewTurn,
-      lastAttemptedTurnSeq: state.lastAttemptedIdleTurnSeq,
-    });
-    if (decision.action !== DECISION_COMPACT) {
-      return;
-    }
-    await this.client.sendIdleCompact(
-      threadId,
-      decision.turnSeq,
-      usage,
-      threshold,
-    );
-    if (this.isCurrentState(threadId, state)) {
-      this.store.settleAttempt(threadId, state, decision.turnSeq, {
-        awaitingDropOrNewTurn: true,
-      });
     }
   }
 }

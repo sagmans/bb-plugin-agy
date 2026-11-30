@@ -1,7 +1,7 @@
 /**
  * Encapsulates bounded BB SDK loopback reads, settings validation, live thread
- * re-verification, and thread-control dispatches (`steer`, `compactFirst`,
- * `compact`) so the lifecycle coordinator stays focused on locking and state.
+ * re-verification, and idle-only `threads.compact` dispatch so the coordinator
+ * stays focused on locking and never sends synthetic prompts.
  */
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -16,21 +16,14 @@ import {
 import {
   type AutoCompactThreadCandidate,
   autoCompactThresholdSchema,
-  buildMidTurnYieldPrompt,
-  buildPostCompactionResumePrompt,
-  buildYieldResumeWithoutCompactPrompt,
   type ContextUsageSnapshot,
   contextUsageSchema,
-  type YieldResumeReason,
 } from "./auto-compact-policy.ts";
 import {
-  AUTO_COMPACT_AGENT_ONLY_VISIBILITY,
   AUTO_COMPACT_BOUNDARY_EVENTS_LIMIT,
   AUTO_COMPACT_COMPACT_TIMEOUT_MS,
   AUTO_COMPACT_ITEM_EVENTS_LIMIT,
   AUTO_COMPACT_READ_TIMEOUT_MS,
-  AUTO_COMPACT_REQUEST_TIMEOUT_MS,
-  AUTO_COMPACT_TEXT_BLOCK_TYPE,
   AUTO_COMPACT_USAGE_EVENTS_LIMIT,
   HTTP_NOT_FOUND,
   PROVIDER_ID,
@@ -38,19 +31,9 @@ import {
 import type { PluginSettingsHandle } from "./settings.ts";
 
 const TRIGGER_IDLE_OPERATION = "auto-compact.trigger" as const;
-const TRIGGER_CONTINUE_OPERATION = "auto-compact.trigger-and-continue" as const;
-const RESUME_WITHOUT_COMPACT_OPERATION =
-  "auto-compact.resume-without-compact" as const;
-const MID_TURN_YIELD_OPERATION = "auto-compact.mid-turn-yield" as const;
-const CANCEL_QUEUED_OPERATION = "auto-compact.cancel-queued" as const;
-const YIELD_CANCELLED_OPERATION = "auto-compact.yield-cancelled" as const;
 const CHECK_OPERATION = "auto-compact.check" as const;
 const INVALID_CONFIG_OPERATION = "auto-compact.invalid-config" as const;
-
 const EVENT_ORDER_DESC = "desc" as const;
-const STEER_SEND_MODE = "steer" as const;
-const START_SEND_MODE = "start" as const;
-const DELIVERY_SENT = "sent" as const;
 
 /** Domain error raised when plugin disposal cancels an in-flight RPC wait. */
 export class AutoCompactAbortedError extends Error {
@@ -120,8 +103,8 @@ function isNotFoundError(error: unknown): boolean {
 }
 
 /**
- * Wraps BB SDK thread reads and compaction commands with lifecycle cancellation,
- * per-call deadlines, plugin attribution, and single-boundary structured logging.
+ * Wraps BB SDK thread reads and idle-only `threads.compact` commands with
+ * lifecycle cancellation, per-call deadlines, and single-boundary logging.
  */
 export class AutoCompactSdkClient {
   private readonly bb: BbPluginApi;
@@ -146,66 +129,6 @@ export class AutoCompactSdkClient {
       this.lifecycleSignal,
       AbortSignal.timeout(timeoutMs),
     ]);
-  }
-
-  /** Removes a queued control prompt so deferred waits cannot hijack later turns. */
-  private async cancelQueuedControlMessage(
-    threadId: string,
-    queuedMessageId: string,
-    sourceOperation: string,
-  ): Promise<void> {
-    try {
-      await awaitWithTimeout(
-        () =>
-          this.bb.sdk.threads.queuedMessages.delete({
-            threadId,
-            queuedMessageId,
-          }),
-        this.lifecycleSignal,
-        CANCEL_QUEUED_OPERATION,
-        AUTO_COMPACT_READ_TIMEOUT_MS,
-      );
-    } catch (error) {
-      throw new Error(
-        `op=${CANCEL_QUEUED_OPERATION} sourceOp=${sourceOperation} ` +
-          `threadId=${threadId} queuedMessageId=${queuedMessageId}`,
-        { cause: error },
-      );
-    }
-  }
-
-  /**
-   * Sends one plugin-attributed agent-only control message with bounded waiting
-   * so callers can distinguish immediate steering from queued continuation turns.
-   */
-  private async sendAgentOnlyMessage(options: {
-    readonly threadId: string;
-    readonly mode: typeof STEER_SEND_MODE | typeof START_SEND_MODE;
-    readonly text: string;
-    readonly operation: string;
-    readonly timeoutMs: number;
-    readonly compactFirst?: true;
-  }) {
-    return await awaitWithTimeout(
-      () =>
-        this.bb.sdk.threads.send({
-          threadId: options.threadId,
-          mode: options.mode,
-          originPluginId: this.bb.pluginId,
-          ...(options.compactFirst === true ? { compactFirst: true } : {}),
-          input: [
-            {
-              type: AUTO_COMPACT_TEXT_BLOCK_TYPE,
-              text: options.text,
-              mentions: [],
-              visibility: AUTO_COMPACT_AGENT_ONLY_VISIBILITY,
-            },
-          ],
-        }),
-      this.lifecycleSignal,
-      options.operation,
-      options.timeoutMs,
-    );
   }
 
   /** Validates plugin settings at the boundary, returning null when disabled or malformed. */
@@ -260,8 +183,8 @@ export class AutoCompactSdkClient {
   }
 
   /**
-   * Queries disjoint boundary, tool-item, and usage event windows in parallel
-   * so long multi-tool turns keep `turn/started` and usage watermarks visible.
+   * Queries disjoint boundary, item, and usage event windows in parallel so
+   * long multi-tool turns keep `turn/started` and usage watermarks visible.
    */
   async readRecentActivity(threadId: string): Promise<RecentThreadActivity> {
     const signal = this.requestSignal(AUTO_COMPACT_READ_TIMEOUT_MS);
@@ -293,106 +216,7 @@ export class AutoCompactSdkClient {
     );
   }
 
-  /**
-   * Sends an agent-only control prompt that must execute immediately, cancelling
-   * unexpected queued delivery so deferred waits cannot hijack later turns.
-   */
-  private async sendImmediateAgentOnlyMessage(options: {
-    readonly threadId: string;
-    readonly mode: typeof STEER_SEND_MODE | typeof START_SEND_MODE;
-    readonly text: string;
-    readonly operation: string;
-  }): Promise<boolean> {
-    const response = await this.sendAgentOnlyMessage({
-      ...options,
-      timeoutMs: AUTO_COMPACT_REQUEST_TIMEOUT_MS,
-    });
-    if (response.delivery === DELIVERY_SENT) {
-      return true;
-    }
-    this.bb.log.warn(
-      `op=${options.operation} threadId=${options.threadId} ` +
-        `providerId=${PROVIDER_ID} delivery=${response.delivery} ` +
-        `queuedMessageId=${response.queuedMessage.id}`,
-    );
-    await this.cancelQueuedControlMessage(
-      options.threadId,
-      response.queuedMessage.id,
-      options.operation,
-    );
-    return false;
-  }
-
-  /**
-   * Steers an active turn with an agent-only pause instruction; cancels and
-   * fails closed if BB queues the steer so an idle thread is never paused later.
-   */
-  async sendMidTurnYield(
-    threadId: string,
-    turnSeq: number,
-    usage: ContextUsageSnapshot,
-    threshold: number,
-  ): Promise<boolean> {
-    this.bb.log.info(
-      `op=${MID_TURN_YIELD_OPERATION} threadId=${threadId} providerId=${PROVIDER_ID} ` +
-        `turnSeq=${turnSeq} usedTokens=${usage.usedTokens} ` +
-        `threshold=${threshold} modelContextWindow=${usage.modelContextWindow}`,
-    );
-    return this.sendImmediateAgentOnlyMessage({
-      threadId,
-      mode: STEER_SEND_MODE,
-      text: buildMidTurnYieldPrompt(usage.usedTokens, threshold),
-      operation: MID_TURN_YIELD_OPERATION,
-    });
-  }
-
-  /**
-   * Starts an agent-only continuation turn behind `compactFirst: true`; BB
-   * intentionally returns `delivery: "queued"` while compaction runs first.
-   */
-  async sendCompactAndContinue(
-    threadId: string,
-    usage: ContextUsageSnapshot,
-    threshold: number,
-    consecutive: number,
-  ): Promise<void> {
-    this.bb.log.info(
-      `op=${TRIGGER_CONTINUE_OPERATION} threadId=${threadId} providerId=${PROVIDER_ID} ` +
-        `usedTokens=${usage.usedTokens} threshold=${threshold} ` +
-        `modelContextWindow=${usage.modelContextWindow} consecutive=${consecutive}`,
-    );
-    await this.sendAgentOnlyMessage({
-      threadId,
-      mode: START_SEND_MODE,
-      compactFirst: true,
-      text: buildPostCompactionResumePrompt(usage.usedTokens, threshold),
-      operation: TRIGGER_CONTINUE_OPERATION,
-      timeoutMs: AUTO_COMPACT_COMPACT_TIMEOUT_MS,
-    });
-  }
-
-  /**
-   * Resumes a thread that yielded to this plugin when compaction is skipped so
-   * a plugin-initiated pause never leaves an active session stopped; returns
-   * whether the resume delivered immediately without queueing.
-   */
-  async sendResumeWithoutCompact(
-    threadId: string,
-    reason: YieldResumeReason,
-  ): Promise<boolean> {
-    this.bb.log.info(
-      `op=${RESUME_WITHOUT_COMPACT_OPERATION} threadId=${threadId} ` +
-        `providerId=${PROVIDER_ID} reason=${reason}`,
-    );
-    return this.sendImmediateAgentOnlyMessage({
-      threadId,
-      mode: START_SEND_MODE,
-      text: buildYieldResumeWithoutCompactPrompt(reason),
-      operation: RESUME_WITHOUT_COMPACT_OPERATION,
-    });
-  }
-
-  /** Triggers in-place compaction on an idle thread without restarting `agy`. */
+  /** Triggers in-place compaction on an idle thread without sending synthetic prompts. */
   async sendIdleCompact(
     threadId: string,
     turnSeq: number,
@@ -408,13 +232,6 @@ export class AutoCompactSdkClient {
       threadId,
       signal: this.requestSignal(AUTO_COMPACT_COMPACT_TIMEOUT_MS),
     });
-  }
-
-  /** Records when a yielded turn was cancelled or superseded so resume is skipped. */
-  logYieldCancelled(threadId: string): void {
-    this.bb.log.info(
-      `op=${YIELD_CANCELLED_OPERATION} threadId=${threadId} providerId=${PROVIDER_ID}`,
-    );
   }
 
   /** Logs operational failures once at the handler boundary with diagnostic metadata. */

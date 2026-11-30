@@ -201,12 +201,12 @@ export const AUTO_COMPACT_ENABLED_SETTING_KEY = "autoCompactEnabled" as const;
 export const AUTO_COMPACT_TOKEN_THRESHOLD_SETTING_KEY =
   "autoCompactTokenThreshold" as const;
 
-/** Turns on automatic compaction out of the box so 1M-window sessions stay responsive. */
-export const AUTO_COMPACT_ENABLED_DEFAULT = true as const;
+/** Keeps automatic compaction opt-in so default threads send zero automated requests. */
+export const AUTO_COMPACT_ENABLED_DEFAULT = false as const;
 
 /**
- * Default token cap enforced on Antigravity threads so sessions compact well
- * below `agy`'s backend-controlled 512K compaction ceiling on 1M models.
+ * Default token cap enforced on idle Antigravity threads when opt-in
+ * auto-compaction is enabled, staying below `agy`'s 512K backend ceiling.
  */
 export const AUTO_COMPACT_TOKEN_THRESHOLD_DEFAULT = 250_000 as const;
 
@@ -219,12 +219,9 @@ export const AUTO_COMPACT_TOKEN_THRESHOLD_MAX = 2_000_000 as const;
 /** Prevents stalled loopback reads (`context`, `events.list`, `threads.get`) from wedging per-thread locks. */
 export const AUTO_COMPACT_READ_TIMEOUT_MS = 15_000 as const;
 
-/** Bounds fast agent-only yield steer RPCs so a stuck daemon cannot hold per-thread locks. */
-export const AUTO_COMPACT_REQUEST_TIMEOUT_MS = 30_000 as const;
-
 /**
- * Allows full LLM summarization during `compact` and `compactFirst` RPCs to
- * settle without falsely timing out large context windows.
+ * Allows full LLM summarization during idle `threads.compact` RPCs to settle
+ * without falsely timing out large context windows.
  */
 export const AUTO_COMPACT_COMPACT_TIMEOUT_MS = 120_000 as const;
 
@@ -233,13 +230,13 @@ export const AUTO_COMPACT_MAX_TRACKED_THREADS = 1_000 as const;
 
 /**
  * Bounds lifecycle boundary events scanned per check so `turn/started`,
- * `thread/compacted`, and user requests remain visible even on marathon turns.
+ * `thread/compacted`, and user requests remain visible even on long turns.
  */
 export const AUTO_COMPACT_BOUNDARY_EVENTS_LIMIT = "20" as const;
 
 /**
- * Bounds recent tool item events scanned to detect open tool executions
- * without loading full conversation histories over loopback.
+ * Bounds recent item events scanned to detect compaction turns without loading
+ * full conversation histories over loopback.
  */
 export const AUTO_COMPACT_ITEM_EVENTS_LIMIT = "100" as const;
 
@@ -249,33 +246,11 @@ export const AUTO_COMPACT_ITEM_EVENTS_LIMIT = "100" as const;
  */
 export const AUTO_COMPACT_USAGE_EVENTS_LIMIT = "1" as const;
 
-/**
- * Circuit breaker capping consecutive automatic mid-turn compactions within a
- * single user prompt so a runaway loop cannot compact indefinitely.
- */
-export const AUTO_COMPACT_MAX_CONSECUTIVE = 10 as const;
-
-/**
- * Allows slow high-effort reasoning steps (which can exceed 60s) to finish
- * yielding cleanly before expiring in-memory state; persisted-event recovery
- * still catches even slower turns, plugin reloads, and server restarts.
- */
-export const AUTO_COMPACT_YIELD_TIMEOUT_MS = 300_000 as const;
-
-/**
- * Marks plugin-authored agent-only yield and continuation turns so history
- * inspection distinguishes them from user-initiated prompts even after reload.
- */
-export const AUTO_COMPACT_MESSAGE_PREFIX = "[bb-plugin-agy] " as const;
-
-/** Shared locale formatting token counts consistently across settings and prompts. */
+/** Shared locale formatting token counts consistently across settings. */
 export const AUTO_COMPACT_TOKEN_LOCALE = "en-US" as const;
 
-/** Shared BB SDK content block type used when authoring and parsing control prompts. */
+/** Shared BB SDK content block type used when classifying `/compact` commands. */
 export const AUTO_COMPACT_TEXT_BLOCK_TYPE = "text" as const;
-
-/** Shared BB SDK visibility hiding auto-compact control prompts from user chat history. */
-export const AUTO_COMPACT_AGENT_ONLY_VISIBILITY = "agent-only" as const;
 
 /** Matches BB's HTTP 404 status when a host or thread has been removed. */
 export const HTTP_NOT_FOUND = 404 as const;
