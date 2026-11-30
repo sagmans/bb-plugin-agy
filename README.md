@@ -1,10 +1,10 @@
 # bb-plugin-agy
 
 A [bb](https://github.com/get-bb/bb) plugin that runs Google Antigravity
-(`agy`) as a first-class agent provider. It renders the official multicolor
-Antigravity mark across every provider surface, surfaces live host quota in
-**Provider usage**, and enforces configurable auto-compaction with automatic
-continuation.
+(`agy`) as a first-class interactive ACP agent provider. It surfaces on-demand
+host quota in **Provider usage**, warns on restricted third-party models in the
+model picker, and offers opt-in idle-only auto-compaction without synthetic
+continuation loops.
 
 The plugin id and the provider id are both `agy`. This id is distinct from the
 `antigravity` plugin in the bb marketplace, so both can be installed side by
@@ -18,6 +18,27 @@ side.
 - Node.js `22.18` or later when running contributor TypeScript scripts locally
   (`npm run smoke`, `npm run check`); bb itself runs built plugin bundles inside
   its own runtime and does not enforce `engines.node`.
+
+## Google Antigravity ToS and ACP guidance
+
+- **Interactive ACP use only:** `bb-plugin-agy` launches the unmodified local
+  `agy acp` binary over stdio for human-driven interactive threads. Google's
+  ACP documentation (<https://antigravity.google/docs/ide/extensions/acp>)
+  documents launching `agy acp` from ACP clients, while Google's Terms of
+  Service (<https://antigravity.google/terms>) contain a broad third-party
+  client restriction. Never drive a consumer `agy` login from autonomous
+  multi-agent orchestrators, background loops, or cross-agent wrappers. For
+  strict enterprise or third-party automation isolation, use Google AI Studio
+  (`GEMINI_API_KEY`) or Vertex AI / Gemini Enterprise.
+- **Gemini models recommended:** Google's ACP documentation restricts
+  third-party models (`claude-*`, `gpt-*`) to JetBrains, Android Studio, Zed,
+  and Xcode. Non-Gemini entries remain labeled with a compliance warning in the
+  picker; use Gemini models in bb.
+- **No background polling:** Passive UI loads and provider health checks never
+  spawn `agy -p /usage`. Quota is fetched only when you click **Refresh**, with
+  a 5-minute cooldown after a successful read.
+- **No synthetic continuation loops:** Automatic compaction defaults to off and
+  never steers active turns or sends synthetic continuation prompts.
 
 ## Install
 
@@ -45,60 +66,51 @@ bb plugin build . && bb plugin reload agy
 
 ## Architecture
 
-- **`server.ts`**: Registers the `agy` provider (models, reasoning levels, ACP
-  permission modes, `/compact`, native skill roots, sign-in hint), verifies
-  `bb.pluginId === "agy"`, and attaches quota RPCs and auto-compaction.
+- **`server.ts`, `src/settings.ts`**: Registers the `agy` provider (models,
+  reasoning levels, ACP permission modes, `/compact`, native skill roots,
+  sign-in hint), verifies `bb.pluginId === "agy"`, defines plugin settings, and
+  attaches manual-only quota RPCs and idle-only auto-compaction.
 - **`src/auto-compact.ts`, `src/auto-compact-client.ts`,
   `src/auto-compact-state.ts`, `src/auto-compact-policy.ts`,
-  `src/auto-compact-events.ts`, `src/auto-compact-registration.ts`,
-  `src/auto-compact-journal.ts`**: Defines auto-compaction settings, inspects
-  event boundaries, yields active turns safely between tool calls to compact and
-  immediately resume, and compacts idle threads in place.
-- **`app.tsx`, `src/icon-spec.ts`, `icons/*.svg`**: Mounts the multicolor SVG on
-  `app.slots.experimental_providerIcon` and `app.experimental_icons` with
-  instance-unique `useId()` paint-server IDs.
+  `src/auto-compact-events.ts`, `src/auto-compact-idle-read.ts`,
+  `src/auto-compact-registration.ts`**: Opt-in between-turn idle compaction
+  with bounded LRU watermarks and zero synthetic `threads.send` calls.
+- **`app.tsx`, `src/icon-spec.ts`, `icons/*.svg`**: Mounts the SVG icon on
+  `app.slots.experimental_providerIcon` and `app.experimental_icons`.
 - **`host.ts`, `src/dialect.ts`**: Registers the `agy` ACP dialect with
-  fail-closed `readAccount` health checks and unsettled-probe cache coalescing.
+  non-spawning `readAccount` executable checks, `presentModel` compliance
+  warnings on non-Gemini models, and in-flight usage probe coalescing.
 - **`src/usage.ts`, `src/usage-exec.ts`**: Spawns
-  `agy -p /usage --output-format json` portably with GUI `PATH` fallbacks,
-  immediate stop on signed-out OAuth output, and typed failure classification.
+  `agy -p /usage --output-format json` on explicit manual refresh with GUI
+  `PATH` fallbacks, immediate stop on signed-out OAuth output, and typed
+  failure classification.
 - **`src/usage-source.ts`, `src/usage-rpc-contract.ts`**: Defines the
-  `provider-usage.v1` schema and window mappers with 60-second passive caching,
-  concurrent request coalescing, and `refresh` queuing.
+  `provider-usage.v1` schema and window mappers with passive-polling suppression
+  and a 5-minute cooldown between successful manual refreshes.
 - **`src/constants.ts`, `skills/agy-provider/SKILL.md`**: Shared constants and
   bundled provider skill.
 
-## Auto-compaction
-
-`agy` has no native setting to lower its backend compaction ceiling. This plugin
-monitors reported token usage on `agy` threads and triggers compaction once
-`usedTokens` reaches the configured threshold (default `250000` tokens):
-
-- **Active turns:** At the next tool-free step boundary, the plugin yields the
-  turn cleanly on the same live ACP process, runs compaction, and immediately
-  resumes the session with an agent-only continuation turn so work never stops
-  or pauses.
-- **Idle turns:** If a turn completes above the threshold on its own, compaction
-  runs in place on the idle thread without restarting `agy`.
-- **Plugin reloads:** A local SQLite journal records thread IDs, turn sequences,
-  and compaction counts. At startup the plugin checks unfinished yields against
-  the thread history and resumes work if the steered turn completed cleanly.
-  If bb loses the acknowledgement for a continuation, the plugin treats the
-  send as attempted to prevent duplicate work. Check the thread history before
-  resuming manually in that case.
+## Settings
 
 Configure under **Settings -> Installed plugins -> Antigravity** or via CLI:
 
 ```sh
 bb plugin config agy
-bb plugin config agy set autoCompactEnabled true
+bb plugin config agy set manualUsageRefreshEnabled true
+bb plugin config agy set autoCompactEnabled false
 bb plugin config agy set autoCompactTokenThreshold 250000
 ```
 
-| Setting | Default | Range |
+| Setting | Default | Range / Behavior |
 | --- | --- | --- |
-| `autoCompactEnabled` | `true` | `true` or `false` |
+| `manualUsageRefreshEnabled` | `true` | `true` or `false`; gates explicit Refresh reads |
+| `autoCompactEnabled` | `false` | `true` or `false`; opt-in idle-only compaction |
 | `autoCompactTokenThreshold` | `250000` | integer `1000`–`2000000` |
+
+Manual `/compact` and `bb thread compact <id>` remain available regardless of
+`autoCompactEnabled`. When `autoCompactEnabled` is turned on, idle threads that
+finish a turn above `autoCompactTokenThreshold` compact in place without
+restarting `agy` and without injecting synthetic prompts.
 
 ## Usage mapping
 
@@ -106,6 +118,8 @@ Antigravity reports two model groups (`Gemini` and `Claude/GPT`), each with a
 weekly bucket and a five-hour bucket
 (`usedPercent = Math.round((1 - remaining_fraction) * 100)`):
 
+- **Manual refresh only:** Passive reads (`refresh: false`) return the last
+  cached observation or prompt you to click **Refresh** without spawning `agy`.
 - **Sidebar usage card:** Abbreviates weekly windows to `7d · Gemini` and
   `7d · Claude/GPT` alongside `5h · Gemini` and `5h · Claude/GPT`.
 - **Settings -> Provider usage:** Renders weekly windows with their model group

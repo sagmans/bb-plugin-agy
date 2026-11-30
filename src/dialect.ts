@@ -5,6 +5,7 @@
  */
 
 import {
+  type AvailableModel,
   experimental_downloadedInstallerCommand,
   experimental_resolveExecutablePath,
   type ProviderUsageResult,
@@ -16,7 +17,9 @@ import {
   AGY_INSTALLER_URL,
   AGY_LOGIN_COMMAND,
   BRIDGE_USAGE_CACHE_TTL_MS,
+  GEMINI_MODEL_ID_PREFIX,
   LOG_PREFIX,
+  THIRD_PARTY_MODEL_WARNING,
 } from "./constants.ts";
 import { readAgyUsage } from "./usage.ts";
 
@@ -66,6 +69,32 @@ async function defaultResolveCommand(command: string): Promise<string | null> {
     );
     return null;
   });
+}
+
+/**
+ * Appends a compliance warning to non-Gemini third-party models because Google
+ * ACP documentation restricts them to JetBrains, Android Studio, Zed, and Xcode.
+ */
+function presentAntigravityModel(model: AvailableModel): AvailableModel {
+  const normalizedId = model.id.trim().toLowerCase();
+  const normalizedModel = model.model.trim().toLowerCase();
+  if (
+    normalizedId.startsWith(GEMINI_MODEL_ID_PREFIX) &&
+    normalizedModel.startsWith(GEMINI_MODEL_ID_PREFIX)
+  ) {
+    return model;
+  }
+  const existing = model.description.trim();
+  if (existing.includes(THIRD_PARTY_MODEL_WARNING)) {
+    return model;
+  }
+  return {
+    ...model,
+    description:
+      existing === ""
+        ? THIRD_PARTY_MODEL_WARNING
+        : `${existing} ${THIRD_PARTY_MODEL_WARNING}`,
+  };
 }
 
 /**
@@ -123,6 +152,7 @@ export function createAntigravityDialect(
 
   return {
     id: ACP_DIALECT_ID,
+    presentModel: presentAntigravityModel,
     maintenance: {
       loginCommand: AGY_LOGIN_COMMAND,
       // Required by AcpMaintenanceDialect's interface; `server.ts` keeps

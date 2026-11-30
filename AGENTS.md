@@ -1,11 +1,11 @@
 # AGENTS.md
 
-A bb plugin that registers Google Antigravity (`agy` CLI) as an ACP agent
-provider, with multicolor brand icons, a `provider-usage.v1` quota source, and
-configurable auto-compaction. For install and usage, see
-[`README.md`](README.md). Marketplace overview text lives in
-[`PLUGIN_OVERVIEW.md`](PLUGIN_OVERVIEW.md); security and disclosure rules live
-in [`SECURITY.md`](SECURITY.md).
+A bb plugin that registers Google Antigravity (`agy` CLI) as an interactive ACP
+agent provider, with manual-only `provider-usage.v1` quota collection,
+third-party model compliance warnings, and opt-in idle-only auto-compaction.
+For install and usage, see [`README.md`](README.md). Marketplace overview text
+lives in [`PLUGIN_OVERVIEW.md`](PLUGIN_OVERVIEW.md); security and disclosure
+rules live in [`SECURITY.md`](SECURITY.md).
 
 ## Runtime boundary and module map
 
@@ -13,19 +13,20 @@ bb loads three bundles from `package.json` → `bb`:
 
 | Entry / Module | Runs in | Owns |
 | --- | --- | --- |
-| `server.ts` | bb server | Provider registration, startup `pluginId` check, quota RPC + auto-compact wiring |
+| `server.ts` | bb server | Provider registration, startup `pluginId` check, quota RPC + idle auto-compact wiring |
 | `host.ts` | host daemon | ACP bridge registration for the `agy` dialect |
-| `app.tsx` | bb web UI | Multicolor SVG icon slots (`agy`, `acp-antigravity-acp`, `agy/agy`) |
-| `src/constants.ts` | shared | IDs, CLI args, cache/timeout budgets, customization roots, setting keys |
-| `src/icon-spec.ts`, `icons/*.svg` | web UI / static | Arch path, `16x16` viewBox, and radial gradients (checked for parity in smoke) |
-| `src/dialect.ts` | host daemon | Fail-closed `readAccount` health probe and unsettled-probe cache coalescing |
+| `app.tsx` | bb web UI | Provider SVG icon slots (`agy`, `acp-antigravity-acp`, `agy/agy`) |
+| `src/constants.ts` | shared | IDs, CLI args, cache/cooldown/timeout budgets, customization roots, setting keys |
+| `src/settings.ts` | bb server | Single `bb.settings.define` registration for manual refresh and idle compaction |
+| `src/icon-spec.ts`, `icons/*.svg` | web UI / static | Shared `16x16` icon geometry and palette (checked for parity in smoke) |
+| `src/dialect.ts` | host daemon | Non-spawning `readAccount` binary check, `presentModel` compliance warnings, usage cache |
 | `src/usage.ts`, `src/usage-exec.ts` | host daemon | Portable streaming `agy -p /usage`, early OAuth stop, `AgyUsageFailureKind`, bucket normalization |
-| `src/usage-source.ts`, `src/usage-rpc-contract.ts` | bb server | `provider-usage.v1` RPC schema, label mapping, 60 s passive cache, `refresh` queuing |
-| `src/auto-compact*.ts` | bb server | Event analysis, policy, LRU state, SQLite journal, startup recovery, SDK transport, coordinator |
-| `skills/agy-provider/SKILL.md` | bb skill loader | Provider and auto-compaction configuration reference for sessions |
+| `src/usage-source.ts`, `src/usage-rpc-contract.ts` | bb server | `provider-usage.v1` schema, label mapping, manual-only refresh gate, 5-min cooldown |
+| `src/auto-compact*.ts` | bb server | Event analysis, idle policy, bounded LRU state, bounded idle reads, SDK transport, coordinator |
+| `skills/agy-provider/SKILL.md` | bb skill loader | Provider, quota, and compaction configuration reference for sessions |
 
 Do not put magic literals inline. Define shared constants in `src/constants.ts`
-(or `src/icon-spec.ts` for brand geometry) and module-local constants at the top
+(or `src/icon-spec.ts` for icon geometry) and module-local constants at the top
 of each file.
 
 ## Stable invariants
@@ -37,17 +38,22 @@ of each file.
 - **No marketplace collision:** The id `antigravity` belongs to another
   marketplace plugin. Never use it.
 - **Credential isolation:** Credentials stay inside the `agy` CLI. This plugin
-  spawns only `agy acp` and `agy -p /usage --output-format json` via
-  `experimental_spawnPortableProcess`. Never read, store, or log tokens, account
-  emails, or child `stderr` OAuth URLs.
-- **Fail-closed health & installers:** `readAccount` returns `{ email: null }`
-  only when `usage.status === "ok"`, `null` on `"unauthenticated"`, and throws
-  on `"error"`, `"expired"`, `"not_installed"`, or unsupported results so BB
-  reports health `"unknown"`. Keep `maintenance.installation: false` so BB never
-  runs unpinned remote installer scripts.
-- **Bounded subprocesses:** Every `agy` probe enforces `USAGE_TIMEOUT_MS`,
-  `USAGE_MAX_BUFFER_BYTES`, `USAGE_KILL_SETTLE_TIMEOUT_MS`, and immediate stop
-  once `AGY_AUTH_REQUIRED_MARKER` appears on `stdout`.
+  spawns only `agy acp` and explicit manual `agy -p /usage --output-format json`
+  via `experimental_spawnPortableProcess`. Never read, store, or log tokens,
+  account emails, or child `stderr` OAuth URLs.
+- **Zero background polling or synthetic continuations:** `UsageSource.collect`
+  with `refresh: false` and `dialect.maintenance.readAccount()` must never spawn
+  `agy -p /usage`. Manual refresh enforces `MANUAL_USAGE_COOLDOWN_MS` (5 min)
+  after successful reads and respects `manualUsageRefreshEnabled`. Auto-compact
+  defaults to `false`, never subscribes to `experimental_thread.events`, and
+  never calls `threads.send`.
+- **Fail-closed health & installers:** `readAccount` checks local executable
+  resolution (`resolveCommand(AGY_COMMAND)`) and throws
+  `AgyAccountProbeError("not_installed")` when missing. Keep
+  `maintenance.installation: false` so BB never runs remote installer scripts.
+- **Bounded subprocesses:** Every manual `agy` quota probe enforces
+  `USAGE_TIMEOUT_MS`, `USAGE_MAX_BUFFER_BYTES`, `USAGE_KILL_SETTLE_TIMEOUT_MS`,
+  and immediate stop once `AGY_AUTH_REQUIRED_MARKER` appears on `stdout`.
 - **TypeScript & size gates:** `tsconfig.json` enables `erasableSyntaxOnly: true`
   so Node `>=22.18` (`engines.node`) runs TypeScript contributor scripts
   directly without a build step (bb executes built plugin bundles inside its own

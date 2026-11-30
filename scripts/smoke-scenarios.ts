@@ -4,12 +4,14 @@
  */
 
 import { readFile } from "node:fs/promises";
+import type { AvailableModel } from "@get-bb/plugin-sdk/provider-bridge";
 import { z } from "zod";
 import {
   DECLARED_PLUGIN_ICON_NAME,
   ICON_NAME,
   PROVIDER_ID,
 } from "../src/constants.ts";
+import { antigravityDialect } from "../src/dialect.ts";
 import {
   ANTIGRAVITY_ARCH_PATH,
   ANTIGRAVITY_BASE_BLUE,
@@ -96,11 +98,63 @@ async function runManifestAndSvgParity(expect: ExpectFn): Promise<void> {
   });
 }
 
+const GEMINI_MODEL_ID = "gemini-4-neon" as const;
+const CLAUDE_MODEL_ID = "claude-opus-5-5" as const;
+const GPT_MODEL_ID = "gpt-oss-120b-medium" as const;
+const EXISTING_MODEL_DESCRIPTION = "Open-weights reasoning model." as const;
+const RESTRICTED_CLIENTS_SNIPPET = "JetBrains" as const;
+
+/** Builds a minimal valid `AvailableModel` fixture for `presentModel` smoke checks. */
+function makeAvailableModel(id: string, description: string): AvailableModel {
+  return {
+    id,
+    model: id,
+    displayName: id,
+    description,
+    isDefault: false,
+    defaultReasoningEffort: "medium",
+    reasoningDiscovery: "known",
+    supportedReasoningEfforts: [],
+  };
+}
+
+/** Verifies `presentModel` leaves Gemini models untouched and warns on third-party models. */
+function runPresentModelScenario(expect: ExpectFn): void {
+  const present = antigravityDialect.presentModel;
+  const gemini = makeAvailableModel(GEMINI_MODEL_ID, "");
+  const claude = makeAvailableModel(CLAUDE_MODEL_ID, "");
+  const gpt = makeAvailableModel(GPT_MODEL_ID, EXISTING_MODEL_DESCRIPTION);
+
+  const presentedGemini = present?.(gemini);
+  const presentedClaude = present?.(claude);
+  const presentedGpt = present?.(gpt);
+  const presentedGptTwice =
+    presentedGpt === undefined ? undefined : present?.(presentedGpt);
+
+  expect(
+    "dialect-present-model-compliance-warning",
+    presentedGemini?.description === "" &&
+      presentedClaude?.description.includes(RESTRICTED_CLIENTS_SNIPPET) ===
+        true &&
+      !presentedClaude.description.startsWith(" ") &&
+      presentedGpt?.description.startsWith(`${EXISTING_MODEL_DESCRIPTION} `) ===
+        true &&
+      presentedGpt.description.includes(RESTRICTED_CLIENTS_SNIPPET) &&
+      presentedGptTwice?.description === presentedGpt.description,
+    {
+      geminiDescription: presentedGemini?.description,
+      claudeDescription: presentedClaude?.description,
+      gptDescription: presentedGpt?.description,
+    },
+  );
+}
+
 /** Runs all offline component, contract, and asset parity smoke scenarios. */
 export async function runComponentSmokeScenarios(
   expect: ExpectFn,
 ): Promise<void> {
   await runRpcAndDialectSmokeScenarios(expect);
+  runPresentModelScenario(expect);
   await runAutoCompactSmokeScenarios(expect);
   await runManifestAndSvgParity(expect);
 }

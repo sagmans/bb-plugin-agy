@@ -26,18 +26,27 @@ Include reproduction steps, affected commit SHA or version tag, and impact.
 
 - **Zero credential handling:** OAuth tokens, refresh tokens, account emails,
   and browser sign-in URLs stay inside the `agy` CLI credential store. This
-  plugin invokes only `agy acp` and `agy -p /usage --output-format json`.
+  plugin invokes only unmodified `agy acp` for interactive sessions and
+  `agy -p /usage --output-format json` on explicit manual quota refreshes.
+- **No background polling or synthetic turn loops:** Passive usage reads
+  (`refresh: false`) and `readAccount` health checks never spawn `agy -p /usage`.
+  Explicit refreshes enforce a 5-minute cooldown after a successful read and can
+  be disabled via `manualUsageRefreshEnabled`. Auto-compaction defaults to off
+  and never steers active turns or sends synthetic continuation prompts.
+- **Third-party model compliance warnings:** `presentModel` preserves Gemini
+  models as-is and attaches a compliance notice to non-Gemini models because
+  Google ACP docs restrict third-party models to JetBrains, Android Studio, Zed,
+  and Xcode.
 - **Sanitized diagnostics:** Host subprocess failures log only structured
   operational metadata (`failureKind`, `exitCode`, `signal`, `elapsedMs`, and
   system error codes). Child `stderr` is never logged because CLI auth prompts
   can print OAuth URLs there.
-- **Bounded subprocesses:** Every quota probe enforces a hard runtime deadline,
-  a `1 MiB` stdio buffer ceiling, portable process-tree termination, and
-  immediate stop on signed-out OAuth output.
-- **Fail-closed provider health:** Host `readAccount` reports `"ready"` only on
-  verified `"ok"` responses, `"unauthenticated"` on explicit sign-out prompts,
-  and throws on `"error"`, `"expired"`, `"not_installed"`, or unsupported
-  states so BB marks health `"unknown"` rather than falsely ready.
+- **Bounded subprocesses:** Every manual quota probe enforces a hard runtime
+  deadline, a `1 MiB` stdio buffer ceiling, portable process-tree termination,
+  and immediate stop on signed-out OAuth output.
+- **Fail-closed provider health:** Host `readAccount` checks local `agy`
+  executable resolution without spawning remote usage probes and throws
+  `AgyAccountProbeError("not_installed")` when missing.
 - **No remote installer execution:** `maintenance.installation` stays `false`
   so BB never executes unpinned remote shell scripts; `installUrl` directs users
   to manual CLI installation from official documentation.

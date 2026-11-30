@@ -252,5 +252,15 @@ export const AUTO_COMPACT_TOKEN_LOCALE = "en-US" as const;
 /** Shared BB SDK content block type used when classifying `/compact` commands. */
 export const AUTO_COMPACT_TEXT_BLOCK_TYPE = "text" as const;
 
+/** Identifies first-party Gemini models allowed across general ACP clients. */
+export const GEMINI_MODEL_ID_PREFIX = "gemini-" as const;
+
+/**
+ * Surfaces Google's ACP third-party model restriction directly in model pickers
+ * because `AcpDialect.presentModel` transforms entries rather than hiding them.
+ */
+export const THIRD_PARTY_MODEL_WARNING =
+  "Compliance notice: Google Antigravity ACP docs restrict third-party models to JetBrains, Android Studio, Zed, and Xcode. Prefer Gemini models in bb." as const;
+
 /** Matches BB's HTTP 404 status when a host or thread has been removed. */
 export const HTTP_NOT_FOUND = 404 as const;
