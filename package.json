@@ -2,7 +2,7 @@
   "name": "bb-plugin-agy",
   "version": "0.4.0",
   "private": true,
-  "description": "bb plugin that runs Google Antigravity (agy) as a first-class agent provider, with multicolor branding, live quota usage, and configurable auto-compaction.",
+  "description": "bb plugin that runs Google Antigravity (agy) as an interactive ACP agent provider, with manual quota refresh, third-party model compliance warnings, and opt-in idle compaction.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -28,7 +28,7 @@
   },
   "bb": {
     "name": "Antigravity",
-    "description": "Run bb threads with Google Antigravity (agy) with official multicolor branding, Provider usage quota, and configurable auto-compaction.",
+    "description": "Run interactive bb threads with Google Antigravity (agy), manual Provider usage quota refresh, and opt-in idle compaction.",
     "branding": {
       "icon": "./icons/antigravity.svg",
       "logo": {

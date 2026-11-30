@@ -1,6 +1,7 @@
 /**
- * Aggregates dialect/RPC, auto-compaction, manifest id, and SVG-to-spec parity
- * checks so `npm run smoke` verifies cross-bundle invariants offline.
+ * Aggregates dialect/RPC, model compliance, idle auto-compaction, manifest id,
+ * and SVG-to-spec parity checks so `npm run smoke` verifies cross-bundle
+ * invariants offline.
  */
 
 import { readFile } from "node:fs/promises";
@@ -13,12 +14,11 @@ import {
 } from "../src/constants.ts";
 import { antigravityDialect } from "../src/dialect.ts";
 import {
-  ANTIGRAVITY_ARCH_PATH,
-  ANTIGRAVITY_BASE_BLUE,
-  ANTIGRAVITY_CROWN_RIGHT_GRADIENT,
-  ANTIGRAVITY_LEFT_SHOULDER_GRADIENT,
-  ANTIGRAVITY_VIEWBOX,
-  type RadialGradientSpec,
+  COMMUNITY_ICON_ACCENT_FILL,
+  COMMUNITY_ICON_CHEVRON_PATH,
+  COMMUNITY_ICON_DIAMOND_PATH,
+  COMMUNITY_ICON_PRIMARY_FILL,
+  COMMUNITY_ICON_VIEWBOX,
 } from "../src/icon-spec.ts";
 import { runAutoCompactSmokeScenarios } from "./smoke-auto-compact.ts";
 import {
@@ -31,6 +31,11 @@ const MASK_SVG_URL = new URL("../icons/antigravity.svg", import.meta.url);
 const LOGO_SVG_URL = new URL("../icons/antigravity-logo.svg", import.meta.url);
 const UTF8_ENCODING = "utf8" as const;
 const PACKAGE_NAME_PREFIX = "bb-plugin-" as const;
+const GEMINI_MODEL_ID = "gemini-4-neon" as const;
+const CLAUDE_MODEL_ID = "claude-opus-5-5" as const;
+const GPT_MODEL_ID = "gpt-oss-120b-medium" as const;
+const EXISTING_MODEL_DESCRIPTION = "Open-weights reasoning model." as const;
+const RESTRICTED_CLIENTS_SNIPPET = "JetBrains" as const;
 
 const manifestSchema = z.object({
   name: z.string(),
@@ -42,25 +47,7 @@ const manifestSchema = z.object({
   }),
 });
 
-/** Confirms every gradient coordinate and color stop in `icon-spec.ts` appears in the SVG asset. */
-function svgMatchesGradientSpec(
-  svg: string,
-  spec: RadialGradientSpec,
-): boolean {
-  const hasGeometry =
-    svg.includes(`cx="${spec.cx}"`) &&
-    svg.includes(`cy="${spec.cy}"`) &&
-    svg.includes(`r="${spec.r}"`);
-  const hasStops = spec.stops.every(
-    (stop) =>
-      svg.includes(`offset="${stop.offset}"`) &&
-      svg.includes(`stop-color="${stop.stopColor}"`) &&
-      svg.includes(`stop-opacity="${String(stop.stopOpacity)}"`),
-  );
-  return hasGeometry && hasStops;
-}
-
-/** Verifies manifest identifiers and SVG geometry/gradient parity with `src/icon-spec.ts`. */
+/** Verifies manifest identifiers and SVG geometry/color parity with `src/icon-spec.ts`. */
 async function runManifestAndSvgParity(expect: ExpectFn): Promise<void> {
   const [manifestRaw, maskSvg, logoSvg] = await Promise.all([
     readFile(PACKAGE_JSON_URL, UTF8_ENCODING),
@@ -84,25 +71,22 @@ async function runManifestAndSvgParity(expect: ExpectFn): Promise<void> {
   );
 
   const svgAligned =
-    maskSvg.includes(`viewBox="${ANTIGRAVITY_VIEWBOX}"`) &&
-    maskSvg.includes(ANTIGRAVITY_ARCH_PATH) &&
-    logoSvg.includes(`viewBox="${ANTIGRAVITY_VIEWBOX}"`) &&
-    logoSvg.includes(ANTIGRAVITY_ARCH_PATH) &&
-    logoSvg.includes(ANTIGRAVITY_BASE_BLUE) &&
-    svgMatchesGradientSpec(logoSvg, ANTIGRAVITY_LEFT_SHOULDER_GRADIENT) &&
-    svgMatchesGradientSpec(logoSvg, ANTIGRAVITY_CROWN_RIGHT_GRADIENT);
+    maskSvg.includes(`viewBox="${COMMUNITY_ICON_VIEWBOX}"`) &&
+    maskSvg.includes(COMMUNITY_ICON_CHEVRON_PATH) &&
+    maskSvg.includes(COMMUNITY_ICON_DIAMOND_PATH) &&
+    logoSvg.includes(`viewBox="${COMMUNITY_ICON_VIEWBOX}"`) &&
+    logoSvg.includes(COMMUNITY_ICON_CHEVRON_PATH) &&
+    logoSvg.includes(COMMUNITY_ICON_DIAMOND_PATH) &&
+    logoSvg.includes(COMMUNITY_ICON_PRIMARY_FILL) &&
+    logoSvg.includes(COMMUNITY_ICON_ACCENT_FILL) &&
+    !logoSvg.includes("radialGradient");
 
   expect("svg-spec-parity", svgAligned, {
-    viewBox: ANTIGRAVITY_VIEWBOX,
-    baseBlue: ANTIGRAVITY_BASE_BLUE,
+    viewBox: COMMUNITY_ICON_VIEWBOX,
+    primaryFill: COMMUNITY_ICON_PRIMARY_FILL,
+    accentFill: COMMUNITY_ICON_ACCENT_FILL,
   });
 }
-
-const GEMINI_MODEL_ID = "gemini-4-neon" as const;
-const CLAUDE_MODEL_ID = "claude-opus-5-5" as const;
-const GPT_MODEL_ID = "gpt-oss-120b-medium" as const;
-const EXISTING_MODEL_DESCRIPTION = "Open-weights reasoning model." as const;
-const RESTRICTED_CLIENTS_SNIPPET = "JetBrains" as const;
 
 /** Builds a minimal valid `AvailableModel` fixture for `presentModel` smoke checks. */
 function makeAvailableModel(id: string, description: string): AvailableModel {
