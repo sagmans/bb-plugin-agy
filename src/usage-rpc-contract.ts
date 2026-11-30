@@ -25,6 +25,10 @@ export const COLLECTION_FAILED_MESSAGE =
   "Usage could not be collected from this machine." as const;
 export const REMOVED_RESOURCE_MESSAGE =
   "Usage resource no longer exists." as const;
+export const MANUAL_REFRESH_REQUIRED_MESSAGE =
+  "Automatic Antigravity quota polling is disabled. Click Refresh to check quota." as const;
+export const MANUAL_REFRESH_DISABLED_MESSAGE =
+  "Manual Antigravity quota refresh is disabled in plugin settings." as const;
 
 const WEEKLY_KIND = "weekly" as const;
 const CUSTOM_KIND = "custom" as const;
@@ -252,12 +256,12 @@ function unhandledStatus(raw: never): never {
 export function toResourceUsage(
   raw: BridgeUsage,
   previous: ResourceUsage | undefined,
+  now: number = Date.now(),
 ): ResourceUsage {
   const usage = toUsage(raw);
   return {
     accountKey: null,
-    observedAt:
-      usage.status === "ok" ? Date.now() : (previous?.observedAt ?? null),
+    observedAt: usage.status === "ok" ? now : (previous?.observedAt ?? null),
     usage,
   };
 }

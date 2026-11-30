@@ -1,7 +1,7 @@
 /**
- * Contributes Antigravity-specific maintenance hooks (account auth probe and
- * quota collection) to BB's generic ACP bridge while keeping session execution
- * on standard ACP wire semantics.
+ * Contributes Antigravity-specific maintenance hooks (binary presence health
+ * check and on-demand quota collection) to BB's generic ACP bridge while
+ * keeping session execution on standard ACP wire semantics.
  */
 
 import {
@@ -20,23 +20,15 @@ import {
 } from "./constants.ts";
 import { readAgyUsage } from "./usage.ts";
 
-const UNSUPPORTED_USAGE_MESSAGE =
-  "Antigravity account state could not be verified on this machine." as const;
-const EXPIRED_SESSION_MESSAGE =
-  `Your Antigravity session expired. Run \`${AGY_LOGIN_COMMAND}\` to sign in again, then reload.` as const;
 const NOT_INSTALLED_MESSAGE =
   "Antigravity CLI (`agy`) is not installed on this machine." as const;
 
 /** Non-ready probe outcomes that must fail closed to `"unknown"` in BB health checks. */
-export type AgyAccountProbeStatus =
-  | "unsupported"
-  | "expired"
-  | "not_installed"
-  | "error";
+export type AgyAccountProbeStatus = "not_installed";
 
 /**
- * Raised when `readAccount` cannot confirm a healthy or signed-out state so
- * BB's `getAcpProviderHealth` fails closed to `"unknown"` instead of `"ready"`.
+ * Raised when `readAccount` cannot locate the `agy` executable so BB's
+ * `getAcpProviderHealth` fails closed instead of reporting `"ready"`.
  */
 export class AgyAccountProbeError extends Error {
   readonly status: AgyAccountProbeStatus;
@@ -65,7 +57,7 @@ interface UsageCacheEntry {
   readonly value: Promise<ProviderUsageResult>;
 }
 
-/** Falls back to bare command lookup if SDK path inspection hits a permission error. */
+/** Falls back to null if SDK path inspection hits a permission error so health fails closed. */
 async function defaultResolveCommand(command: string): Promise<string | null> {
   return experimental_resolveExecutablePath(command).catch((error: unknown) => {
     console.error(
@@ -77,33 +69,9 @@ async function defaultResolveCommand(command: string): Promise<string | null> {
 }
 
 /**
- * Converts usage probe states into `AcpMaintenanceDialect.readAccount()`
- * semantics so only verified `"ok"` probes report `"ready"`.
- */
-function accountFromUsageResult(
-  result: ProviderUsageResult,
-): { email: string | null } | null {
-  if (!result.supported) {
-    throw new AgyAccountProbeError(UNSUPPORTED_USAGE_MESSAGE, "unsupported");
-  }
-  switch (result.usage.status) {
-    case "ok":
-      return { email: result.usage.accountEmail };
-    case "unauthenticated":
-      return null;
-    case "expired":
-      throw new AgyAccountProbeError(EXPIRED_SESSION_MESSAGE, "expired");
-    case "not_installed":
-      throw new AgyAccountProbeError(NOT_INSTALLED_MESSAGE, "not_installed");
-    case "error":
-      throw new AgyAccountProbeError(result.usage.message, "error");
-  }
-}
-
-/**
- * Builds an isolated Antigravity ACP dialect instance whose cache reuses any
- * unsettled in-flight probe, starts the post-probe TTL on completion rather
- * than launch, and guards eviction by entry identity.
+ * Builds an isolated Antigravity ACP dialect whose `readAccount` verifies
+ * executable presence without spawning `agy -p /usage`, while manual quota
+ * refreshes still coalesce in-flight probes and enforce completion-time TTL.
  */
 export function createAntigravityDialect(
   deps: AntigravityDialectDeps = {},
@@ -161,7 +129,18 @@ export function createAntigravityDialect(
       // `maintenance.installation: false` so BB never runs remote shell scripts.
       installer: () =>
         experimental_downloadedInstallerCommand(AGY_INSTALLER_URL),
-      readAccount: async () => accountFromUsageResult(await getCachedUsage()),
+      // Check CLI presence without spawning `agy -p /usage`; interactive `agy acp`
+      // sessions surface exact authentication errors if credentials expire.
+      readAccount: async () => {
+        const resolved = await resolveCommand(AGY_COMMAND);
+        if (resolved === null) {
+          throw new AgyAccountProbeError(
+            NOT_INSTALLED_MESSAGE,
+            "not_installed",
+          );
+        }
+        return { email: null };
+      },
       readUsage: () => getCachedUsage(),
     },
   };

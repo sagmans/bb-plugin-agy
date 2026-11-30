@@ -24,6 +24,7 @@ import {
   REASONING_LEVEL_OPTIONS,
   REASONING_LEVELS,
 } from "./src/constants.ts";
+import { definePluginSettings } from "./src/settings.ts";
 import { registerUsageSource } from "./src/usage-source.ts";
 
 /** Fails closed if `package.json` name ever diverges from the persisted provider id. */
@@ -95,6 +96,7 @@ export default function plugin(bb: BbPluginApi) {
     registration.dispose();
   });
 
-  registerUsageSource(bb);
-  registerAutoCompaction(bb);
+  const settings = definePluginSettings(bb);
+  registerUsageSource(bb, settings);
+  registerAutoCompaction(bb, settings);
 }

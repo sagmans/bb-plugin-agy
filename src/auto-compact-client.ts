@@ -27,21 +27,15 @@ import {
   AUTO_COMPACT_AGENT_ONLY_VISIBILITY,
   AUTO_COMPACT_BOUNDARY_EVENTS_LIMIT,
   AUTO_COMPACT_COMPACT_TIMEOUT_MS,
-  AUTO_COMPACT_ENABLED_DEFAULT,
-  AUTO_COMPACT_ENABLED_SETTING_KEY,
   AUTO_COMPACT_ITEM_EVENTS_LIMIT,
   AUTO_COMPACT_READ_TIMEOUT_MS,
   AUTO_COMPACT_REQUEST_TIMEOUT_MS,
   AUTO_COMPACT_TEXT_BLOCK_TYPE,
-  AUTO_COMPACT_TOKEN_LOCALE,
-  AUTO_COMPACT_TOKEN_THRESHOLD_DEFAULT,
-  AUTO_COMPACT_TOKEN_THRESHOLD_MAX,
-  AUTO_COMPACT_TOKEN_THRESHOLD_MIN,
-  AUTO_COMPACT_TOKEN_THRESHOLD_SETTING_KEY,
   AUTO_COMPACT_USAGE_EVENTS_LIMIT,
   HTTP_NOT_FOUND,
   PROVIDER_ID,
 } from "./constants.ts";
+import type { PluginSettingsHandle } from "./settings.ts";
 
 const TRIGGER_IDLE_OPERATION = "auto-compact.trigger" as const;
 const TRIGGER_CONTINUE_OPERATION = "auto-compact.trigger-and-continue" as const;
@@ -57,15 +51,6 @@ const EVENT_ORDER_DESC = "desc" as const;
 const STEER_SEND_MODE = "steer" as const;
 const START_SEND_MODE = "start" as const;
 const DELIVERY_SENT = "sent" as const;
-
-const ENABLED_SETTING_LABEL = "Auto-compact threads" as const;
-const ENABLED_SETTING_DESCRIPTION =
-  "Automatically compact Antigravity threads when context usage reaches the token threshold and continue active sessions without pausing." as const;
-const THRESHOLD_SETTING_LABEL = "Auto-compact token threshold" as const;
-const THRESHOLD_SETTING_DESCRIPTION =
-  `Token ceiling (${AUTO_COMPACT_TOKEN_THRESHOLD_MIN.toLocaleString(AUTO_COMPACT_TOKEN_LOCALE)} to ` +
-  `${AUTO_COMPACT_TOKEN_THRESHOLD_MAX.toLocaleString(AUTO_COMPACT_TOKEN_LOCALE)}) that triggers automatic ` +
-  "compaction on Antigravity threads. Active sessions yield at a safe step boundary, compact, and automatically continue running.";
 
 /** Domain error raised when plugin disposal cancels an in-flight RPC wait. */
 export class AutoCompactAbortedError extends Error {
@@ -125,29 +110,6 @@ export async function awaitWithTimeout<T>(
   }
 }
 
-/** Exposes user-tunable compaction controls in BB settings and `bb plugin config agy`. */
-export function defineAutoCompactSettings(bb: BbPluginApi) {
-  return bb.settings.define({
-    [AUTO_COMPACT_ENABLED_SETTING_KEY]: {
-      type: "boolean",
-      label: ENABLED_SETTING_LABEL,
-      description: ENABLED_SETTING_DESCRIPTION,
-      default: AUTO_COMPACT_ENABLED_DEFAULT,
-    },
-    [AUTO_COMPACT_TOKEN_THRESHOLD_SETTING_KEY]: {
-      type: "number",
-      label: THRESHOLD_SETTING_LABEL,
-      description: THRESHOLD_SETTING_DESCRIPTION,
-      experimental_schema: autoCompactThresholdSchema,
-      default: AUTO_COMPACT_TOKEN_THRESHOLD_DEFAULT,
-    },
-  });
-}
-
-export type AutoCompactSettingsHandle = ReturnType<
-  typeof defineAutoCompactSettings
->;
-
 /** Distinguishes deleted threads (404) from transient RPC or network errors. */
 function isNotFoundError(error: unknown): boolean {
   return (
@@ -163,14 +125,14 @@ function isNotFoundError(error: unknown): boolean {
  */
 export class AutoCompactSdkClient {
   private readonly bb: BbPluginApi;
-  private readonly settings: AutoCompactSettingsHandle;
+  private readonly settings: PluginSettingsHandle;
   private readonly lifecycleSignal: AbortSignal;
 
   // Explicit fields rather than parameter properties keep Node native type
   // stripping compatible when scripts import server modules directly.
   constructor(
     bb: BbPluginApi,
-    settings: AutoCompactSettingsHandle,
+    settings: PluginSettingsHandle,
     lifecycleSignal: AbortSignal,
   ) {
     this.bb = bb;

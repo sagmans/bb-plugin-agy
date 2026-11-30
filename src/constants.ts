@@ -76,10 +76,17 @@ export const USAGE_KILL_SETTLE_TIMEOUT_MS = 1_000 as const;
 export const BRIDGE_USAGE_CACHE_TTL_MS = 10_000 as const;
 
 /**
- * Avoids re-spawning `agy` on every passive UI mount (`refresh: false`) while
- * allowing `refresh: true` to bypass immediately, matching built-in providers.
+ * Enforces a minimum interval between explicit manual quota refreshes after a
+ * successful read so repeated clicks never hammer Google's usage backend.
  */
-export const SERVER_USAGE_CACHE_TTL_MS = 60_000 as const;
+export const MANUAL_USAGE_COOLDOWN_MS = 300_000 as const;
+
+/** Keeps the manual quota refresh setting key synchronized across schema and docs. */
+export const MANUAL_USAGE_REFRESH_ENABLED_SETTING_KEY =
+  "manualUsageRefreshEnabled" as const;
+
+/** Allows explicit user-triggered quota refreshes while passive polling stays off. */
+export const MANUAL_USAGE_REFRESH_ENABLED_DEFAULT = true as const;
 
 /**
  * Detects signed-out OAuth prompts streamed to stdout so the plugin can stop

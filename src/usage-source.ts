@@ -1,21 +1,24 @@
 /**
- * Serves BB's discoverable `provider-usage.v1` RPC handlers for Antigravity so
- * both Settings -> Provider usage and the Sidebar usage card cache, deduplicate,
- * and refresh host-scoped quotas identically to built-in harness plugins.
+ * Serves BB's discoverable `provider-usage.v1` RPC handlers for Antigravity
+ * with manual-only quota collection so passive UI mounts and background timers
+ * never spawn `agy -p /usage` while explicit refreshes enforce a cooldown.
  */
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   HTTP_NOT_FOUND,
+  MANUAL_USAGE_COOLDOWN_MS,
   PROVIDER_ID,
-  SERVER_USAGE_CACHE_TTL_MS,
 } from "./constants.ts";
+import type { PluginSettingsHandle } from "./settings.ts";
 import {
   type BridgeUsage,
   COLLECTION_FAILED_MESSAGE,
   DISCONNECTED_HOST_MESSAGE,
   GET_METHOD,
   LIST_METHOD,
+  MANUAL_REFRESH_DISABLED_MESSAGE,
+  MANUAL_REFRESH_REQUIRED_MESSAGE,
   MISSING_PROVIDER_USAGE_MESSAGE,
   REMOVED_RESOURCE_MESSAGE,
   type ResourceUsage,
@@ -61,16 +64,21 @@ export interface UsageSourceBackend {
     providerId: string;
     refresh: boolean;
   }) => Promise<Readonly<Record<string, BridgeUsage | undefined>>>;
+  readonly isManualRefreshEnabled?: () => Promise<boolean>;
+  readonly now?: () => number;
+  readonly cooldownMs?: number;
 }
 
-/** A passive read reuses a successful result younger than the server cache TTL. */
-function isFresh(
+/** Prevents rapid repeated manual refreshes from spamming Google's usage RPCs. */
+function isWithinCooldown(
   previous: ResourceUsage | undefined,
+  now: number,
+  cooldownMs: number,
 ): previous is ResourceUsage {
   return (
     previous?.usage.status === "ok" &&
     previous.observedAt !== null &&
-    Date.now() - previous.observedAt < SERVER_USAGE_CACHE_TTL_MS
+    now - previous.observedAt < cooldownMs
   );
 }
 
@@ -182,18 +190,40 @@ export class UsageSource {
   }
 
   /**
-   * Separates host existence checks, TTL caching, and bridge error recovery from
-   * pure payload transformation so transient RPC failures preserve `observedAt`.
+   * Separates host existence checks, manual-only gating, cooldown enforcement,
+   * and bridge error recovery so passive polling (`refresh: false`) never
+   * spawns `agy -p /usage` and transient RPC failures preserve `observedAt`.
    */
   private async load(id: string, refresh: boolean): Promise<ResourceUsage> {
-    const startedAt = Date.now();
+    const getNow = this.backend.now ?? Date.now;
+    const cooldownMs = this.backend.cooldownMs ?? MANUAL_USAGE_COOLDOWN_MS;
+    const startedAt = getNow();
     const [hostId] = resourceIdSchema.parse(JSON.parse(id));
     const previous = this.lastObserved.get(id);
 
     if (!(await this.assertResourceExists(hostId))) {
       return unavailable(DISCONNECTED_HOST_MESSAGE, previous);
     }
-    if (!refresh && isFresh(previous)) {
+
+    const manualEnabled =
+      this.backend.isManualRefreshEnabled === undefined
+        ? true
+        : await this.backend.isManualRefreshEnabled();
+    if (!refresh) {
+      if (previous !== undefined) {
+        return previous;
+      }
+      return unavailable(
+        manualEnabled
+          ? MANUAL_REFRESH_REQUIRED_MESSAGE
+          : MANUAL_REFRESH_DISABLED_MESSAGE,
+        undefined,
+      );
+    }
+    if (!manualEnabled) {
+      return unavailable(MANUAL_REFRESH_DISABLED_MESSAGE, previous);
+    }
+    if (isWithinCooldown(previous, startedAt, cooldownMs)) {
       return previous;
     }
 
@@ -201,17 +231,17 @@ export class UsageSource {
       const response = await this.backend.readUsageLimits({
         hostId,
         providerId: PROVIDER_ID,
-        refresh,
+        refresh: true,
       });
       const raw = response[PROVIDER_ID];
       if (raw === undefined) {
         return unavailable(MISSING_PROVIDER_USAGE_MESSAGE, previous);
       }
-      const result = toResourceUsage(raw, previous);
+      const result = toResourceUsage(raw, previous, getNow());
       this.lastObserved.set(id, result);
       return result;
     } catch (error) {
-      const elapsedMs = Date.now() - startedAt;
+      const elapsedMs = getNow() - startedAt;
       this.backend.logWarn(
         `op=${COLLECT_OPERATION} hostId=${hostId} providerId=${PROVIDER_ID} ` +
           `refresh=${refresh} elapsedMs=${elapsedMs} ` +
@@ -223,10 +253,13 @@ export class UsageSource {
 }
 
 /**
- * Registers the `provider-usage.v1` RPC source with per-resource caching and
- * request coalescing; called once from the server entry.
+ * Registers the `provider-usage.v1` RPC source with manual-only collection,
+ * cooldown enforcement, and request coalescing; called once from the server entry.
  */
-export function registerUsageSource(bb: BbPluginApi): void {
+export function registerUsageSource(
+  bb: BbPluginApi,
+  settings: PluginSettingsHandle,
+): void {
   const source = new UsageSource({
     pluginId: bb.pluginId,
     logWarn: (message) => bb.log.warn(message),
@@ -234,6 +267,8 @@ export function registerUsageSource(bb: BbPluginApi): void {
     getHost: (args) => bb.sdk.hosts.get(args),
     listProviders: (args) => bb.sdk.providers.list(args),
     readUsageLimits: (args) => bb.sdk.system.usageLimits(args),
+    isManualRefreshEnabled: async () =>
+      (await settings.get()).manualUsageRefreshEnabled === true,
   });
   bb.rpc.register(
     usageSourceContract,

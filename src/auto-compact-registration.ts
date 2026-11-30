@@ -1,19 +1,19 @@
 /** Connects persisted recovery to bb lifecycle events after all listeners are in place. */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { AutoCompactor } from "./auto-compact.ts";
-import {
-  AutoCompactSdkClient,
-  defineAutoCompactSettings,
-} from "./auto-compact-client.ts";
+import { AutoCompactSdkClient } from "./auto-compact-client.ts";
 import { AutoCompactJournal } from "./auto-compact-journal.ts";
 import { ThreadAutoCompactStore } from "./auto-compact-state.ts";
+import { definePluginSettings, type PluginSettingsHandle } from "./settings.ts";
 
 /**
- * Registers the auto-compaction settings and thread lifecycle listeners;
- * called once from the server entry.
+ * Registers thread lifecycle listeners for auto-compaction using the shared
+ * plugin settings handle; called once from the server entry.
  */
-export function registerAutoCompaction(bb: BbPluginApi): void {
-  const settings = defineAutoCompactSettings(bb);
+export function registerAutoCompaction(
+  bb: BbPluginApi,
+  settings: PluginSettingsHandle = definePluginSettings(bb),
+): void {
   const lifecycle = new AbortController();
   const journal = new AutoCompactJournal(bb.storage);
   const store = new ThreadAutoCompactStore(undefined, journal);

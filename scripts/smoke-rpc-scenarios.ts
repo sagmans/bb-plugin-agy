@@ -35,7 +35,13 @@ const TRANSIENT_PROBE_ERROR_TEXT = "probe failed" as const;
 const TEST_CACHE_TTL_MS = 10_000 as const;
 const PAST_TTL_CLOCK_MS = 15_000 as const;
 const WITHIN_TTL_CLOCK_MS = 5_000 as const;
+const TEST_COOLDOWN_MS = 300_000 as const;
+const WITHIN_COOLDOWN_MS = 60_000 as const;
+const PAST_COOLDOWN_MS = 301_000 as const;
 const INITIAL_CLOCK_MS = 1_000 as const;
+const ZERO_CALLS = 0 as const;
+const ONE_CALL = 1 as const;
+const TWO_CALLS = 2 as const;
 const UNGATE_DELAY_MS = 10 as const;
 
 const BRIDGE_WINDOWS_FIXTURE = [
@@ -73,63 +79,54 @@ class HttpStatusError extends Error {
   }
 }
 
-/** Verifies `readAccount` returns `{ email: null }` only on `"ok"` and throws on non-ready states. */
+/** Verifies `readAccount` checks executable presence without spawning `agy -p /usage`. */
 async function runDialectAccountScenarios(expect: ExpectFn): Promise<void> {
-  const makeDialect = (result: ProviderUsageResult) =>
-    createAntigravityDialect({
-      resolveCommand: async () => AGY_COMMAND,
-      readUsage: async () => result,
-    });
-
-  const okAccount = await makeDialect({
-    supported: true,
-    usage: { status: "ok", accountEmail: null, planLabel: null, windows: [] },
-  }).maintenance?.readAccount();
-  expect(
-    "dialect-account-ok",
-    okAccount !== null && okAccount?.email === null,
-    okAccount,
-  );
-
-  const signedOutAccount = await makeDialect({
-    supported: true,
-    usage: { status: "unauthenticated" },
-  }).maintenance?.readAccount();
-  expect(
-    "dialect-account-unauthenticated",
-    signedOutAccount === null,
-    signedOutAccount,
-  );
-
-  const nonReadyResults: readonly ProviderUsageResult[] = [
-    {
-      supported: true,
-      usage: {
-        status: "error",
-        message: TRANSIENT_PROBE_ERROR_TEXT,
-        accountEmail: null,
-        planLabel: null,
-      },
+  let usageReads = 0;
+  const installedDialect = createAntigravityDialect({
+    resolveCommand: async () => AGY_COMMAND,
+    readUsage: async () => {
+      usageReads += 1;
+      return {
+        supported: true,
+        usage: {
+          status: "ok",
+          accountEmail: null,
+          planLabel: null,
+          windows: [],
+        },
+      };
     },
-    { supported: true, usage: { status: "expired" } },
-    { supported: true, usage: { status: "not_installed" } },
-    { supported: false },
-  ];
+  });
 
-  const caughtStatuses: AgyAccountProbeStatus[] = [];
-  for (const result of nonReadyResults) {
-    try {
-      await makeDialect(result).maintenance?.readAccount();
-    } catch (error) {
-      if (error instanceof AgyAccountProbeError) {
-        caughtStatuses.push(error.status);
-      }
+  const okAccount = await installedDialect.maintenance?.readAccount();
+  expect(
+    "dialect-account-no-usage-spawn",
+    okAccount !== null &&
+      okAccount?.email === null &&
+      usageReads === ZERO_CALLS,
+    { okAccount, usageReads },
+  );
+
+  const missingDialect = createAntigravityDialect({
+    resolveCommand: async () => null,
+    readUsage: async () => {
+      usageReads += 1;
+      return { supported: true, usage: { status: "not_installed" } };
+    },
+  });
+
+  let caughtStatus: AgyAccountProbeStatus | null = null;
+  try {
+    await missingDialect.maintenance?.readAccount();
+  } catch (error) {
+    if (error instanceof AgyAccountProbeError) {
+      caughtStatus = error.status;
     }
   }
   expect(
-    "dialect-account-fail-closed",
-    caughtStatuses.length === nonReadyResults.length,
-    caughtStatuses,
+    "dialect-account-missing-binary",
+    caughtStatus === "not_installed" && usageReads === ZERO_CALLS,
+    { caughtStatus, usageReads },
   );
 }
 
@@ -203,6 +200,9 @@ async function runDialectCacheScenarios(expect: ExpectFn): Promise<void> {
 function createMockUsageBackend(options: {
   getHostStatus?: () => string;
   isHostMissing?: () => boolean;
+  isManualRefreshEnabled?: () => Promise<boolean>;
+  now?: () => number;
+  cooldownMs?: number;
   readLimits: (refresh: boolean) => Promise<BridgeUsage>;
 }): UsageSourceBackend {
   const statusOf = options.getHostStatus ?? (() => CONNECTED_STATUS);
@@ -228,19 +228,25 @@ function createMockUsageBackend(options: {
     readUsageLimits: async ({ refresh }) => ({
       [PROVIDER_ID]: await options.readLimits(refresh),
     }),
+    isManualRefreshEnabled: options.isManualRefreshEnabled,
+    now: options.now,
+    cooldownMs: options.cooldownMs,
   };
 }
 
-/** Verifies `UsageSource` window `kind`/`label`/`model` reconstruction and 60s passive caching. */
+/** Verifies passive `collect(id, false)` never spawns, manual refresh maps windows, and cooldown applies. */
 async function runUsageSourceMappingScenario(expect: ExpectFn): Promise<void> {
   let hostStatus: string = CONNECTED_STATUS;
   let hostMissing = false;
+  let clock: number = INITIAL_CLOCK_MS;
   let calls = 0;
 
   const source = new UsageSource(
     createMockUsageBackend({
       getHostStatus: () => hostStatus,
       isHostMissing: () => hostMissing,
+      now: () => clock,
+      cooldownMs: TEST_COOLDOWN_MS,
       readLimits: async () => {
         calls += 1;
         return {
@@ -255,8 +261,19 @@ async function runUsageSourceMappingScenario(expect: ExpectFn): Promise<void> {
 
   const id = resourceId(HOST_ID);
   const listed = await source.listResources();
-  const collected = await source.collect(id, false);
-  const cachedPassive = await source.collect(id, false);
+  const coldPassive = await source.collect(id, false);
+  const callsAfterColdPassive = calls;
+
+  const collected = await source.collect(id, true);
+  clock += WITHIN_COOLDOWN_MS;
+  const cachedWithinCooldown = await source.collect(id, true);
+  const callsWithinCooldown = calls;
+
+  clock += PAST_COOLDOWN_MS;
+  const cachedPassivePastTtl = await source.collect(id, false);
+  const callsAfterPassivePastTtl = calls;
+
+  const refreshedAfterCooldown = await source.collect(id, true);
   const mapped =
     collected.usage.status === "ok"
       ? collected.usage.windows.map(({ kind, label, model, usedPercent }) => ({
@@ -268,12 +285,25 @@ async function runUsageSourceMappingScenario(expect: ExpectFn): Promise<void> {
       : [];
 
   expect(
-    "usage-source-window-mapping",
-    listed.resources.length === 1 &&
-      calls === 1 &&
-      cachedPassive.observedAt === collected.observedAt &&
+    "usage-source-manual-only-and-cooldown",
+    listed.resources.length === ONE_CALL &&
+      coldPassive.usage.status === "error" &&
+      callsAfterColdPassive === ZERO_CALLS &&
+      callsWithinCooldown === ONE_CALL &&
+      cachedWithinCooldown.observedAt === collected.observedAt &&
+      callsAfterPassivePastTtl === ONE_CALL &&
+      cachedPassivePastTtl.observedAt === collected.observedAt &&
+      calls === TWO_CALLS &&
+      refreshedAfterCooldown.observedAt === clock &&
       JSON.stringify(mapped) === JSON.stringify(EXPECTED_MAPPED_WINDOWS),
-    mapped,
+    {
+      coldPassive: coldPassive.usage,
+      callsAfterColdPassive,
+      callsWithinCooldown,
+      callsAfterPassivePastTtl,
+      calls,
+      mapped,
+    },
   );
 
   hostStatus = DISCONNECTED_STATUS;
@@ -294,18 +324,20 @@ async function runUsageSourceMappingScenario(expect: ExpectFn): Promise<void> {
   );
 }
 
-/** Verifies `refresh: true` queues behind an active passive read and forwards `not_installed`. */
+/** Verifies failed refreshes retry without cooldown, concurrent refreshes coalesce, and disabled setting fails closed. */
 async function runUsageSourceRefreshScenario(expect: ExpectFn): Promise<void> {
   const refreshFlags: boolean[] = [];
-  let releasePassive = () => {};
+  let releaseFirst = () => {};
+  let manualEnabled = true;
 
   const source = new UsageSource(
     createMockUsageBackend({
+      isManualRefreshEnabled: async () => manualEnabled,
       readLimits: async (refresh) => {
         refreshFlags.push(refresh);
-        if (!refresh) {
+        if (refreshFlags.length === ONE_CALL) {
           await new Promise<void>((resolve) => {
-            releasePassive = resolve;
+            releaseFirst = resolve;
           });
         }
         return { status: "not_installed" };
@@ -314,18 +346,30 @@ async function runUsageSourceRefreshScenario(expect: ExpectFn): Promise<void> {
   );
 
   const id = resourceId(HOST_ID);
-  const passivePromise = source.collect(id, false);
-  const refreshPromise = source.collect(id, true);
-  setTimeout(() => releasePassive(), UNGATE_DELAY_MS);
-  const [, refreshOutcome] = await Promise.all([
-    passivePromise,
-    refreshPromise,
+  const firstRefresh = source.collect(id, true);
+  const coalescedPassive = source.collect(id, false);
+  setTimeout(() => releaseFirst(), UNGATE_DELAY_MS);
+  const [firstOutcome, passiveOutcome] = await Promise.all([
+    firstRefresh,
+    coalescedPassive,
   ]);
+  const immediateRetry = await source.collect(id, true);
+  manualEnabled = false;
+  const blockedRefresh = await source.collect(id, true);
+
   expect(
-    "usage-source-refresh-and-not-installed",
-    JSON.stringify(refreshFlags) === JSON.stringify([false, true]) &&
-      refreshOutcome.usage.status === "not_installed",
-    { refreshFlags, status: refreshOutcome.usage.status },
+    "usage-source-refresh-retry-and-disabled-gate",
+    JSON.stringify(refreshFlags) === JSON.stringify([true, true]) &&
+      firstOutcome.usage.status === "not_installed" &&
+      passiveOutcome.usage.status === "not_installed" &&
+      immediateRetry.usage.status === "not_installed" &&
+      blockedRefresh.usage.status === "error",
+    {
+      refreshFlags,
+      firstStatus: firstOutcome.usage.status,
+      retryStatus: immediateRetry.usage.status,
+      blockedUsage: blockedRefresh.usage,
+    },
   );
 }
 
