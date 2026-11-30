@@ -4,7 +4,8 @@
  * steering active turns or sending synthetic continuation prompts.
  */
 
-import type { AutoCompactSdkClient } from "./auto-compact-client.ts";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { AutoCompactSdkClient } from "./auto-compact-client.ts";
 import { readIdleContext } from "./auto-compact-idle-read.ts";
 import {
   type AutoCompactThreadCandidate,
@@ -14,9 +15,12 @@ import {
 } from "./auto-compact-policy.ts";
 import {
   syncStateWithActivity,
-  type ThreadAutoCompactState,
   ThreadAutoCompactStore,
 } from "./auto-compact-state.ts";
+import type { PluginSettingsHandle } from "./settings.ts";
+
+const INITIAL_EPOCH = 0 as const;
+const EPOCH_STEP = 1 as const;
 
 /** Minimal transport contract consumed by `AutoCompactor` so smoke checks need no SDK stub. */
 export type AutoCompactorClient = Pick<
@@ -30,14 +34,15 @@ export type AutoCompactorClient = Pick<
 >;
 
 /**
- * Coordinates per-thread locking, live-state re-verification, and idle-only
- * `threads.compact` execution across `agy` threads; exported for deterministic
- * smoke verification.
+ * Coordinates per-thread locking, monotonic lifecycle epochs against active/
+ * delete TOCTOU races, and idle-only `threads.compact` execution across `agy`
+ * threads; exported for deterministic smoke verification.
  */
 export class AutoCompactor {
   private readonly lifecycle: AbortController;
   private readonly inFlight = new Set<string>();
   private readonly pendingIdle = new Set<string>();
+  private readonly threadEpoch = new Map<string, number>();
   private readonly store: ThreadAutoCompactStore;
   private readonly client: AutoCompactorClient;
 
@@ -57,17 +62,20 @@ export class AutoCompactor {
     this.lifecycle.abort();
     this.inFlight.clear();
     this.pendingIdle.clear();
+    this.threadEpoch.clear();
     this.store.clear();
   }
 
-  /** Drops per-thread tracking once a thread is archived or deleted. */
+  /** Advances the thread epoch so any in-flight idle read fails closed after archive/delete. */
   forgetThread(threadId: string): void {
+    this.bumpEpoch(threadId);
     this.pendingIdle.delete(threadId);
     this.store.delete(threadId);
   }
 
-  /** Drops queued idle replays as soon as the user starts a new active turn. */
+  /** Cancels deferred idle replays and invalidates in-flight idle reads when a new turn starts. */
   handleThreadActive(threadId: string): void {
+    this.bumpEpoch(threadId);
     this.pendingIdle.delete(threadId);
   }
 
@@ -84,35 +92,38 @@ export class AutoCompactor {
       this.pendingIdle.add(thread.id);
       return;
     }
-    await this.withThreadLock(thread.id, () =>
-      this.evaluateIdleThread(thread.id),
-    );
+    await this.runIdleWithLock(thread.id);
   }
 
-  /** Guards post-await state mutations against plugin disposal or thread eviction. */
-  private isCurrentState(
-    threadId: string,
-    state: ThreadAutoCompactState,
-  ): boolean {
+  /** Increments a thread's lifecycle epoch only while a check or stored state exists. */
+  private bumpEpoch(threadId: string): void {
+    if (this.inFlight.has(threadId) || this.threadEpoch.has(threadId)) {
+      this.threadEpoch.set(
+        threadId,
+        (this.threadEpoch.get(threadId) ?? INITIAL_EPOCH) + EPOCH_STEP,
+      );
+    }
+  }
+
+  /** Verifies no active/archive/delete transition occurred since the idle check started. */
+  private isEpochCurrent(threadId: string, expectedEpoch: number): boolean {
     return (
-      !this.lifecycle.signal.aborted && this.store.peek(threadId) === state
+      !this.lifecycle.signal.aborted &&
+      (this.threadEpoch.get(threadId) ?? INITIAL_EPOCH) === expectedEpoch
     );
   }
 
-  /** Serializes per-thread checks and replays any deferred idle check against live state. */
-  private async withThreadLock(
-    threadId: string,
-    task: () => Promise<void>,
-  ): Promise<void> {
+  /** Serializes per-thread idle checks and replays any deferred idle event once unlocked. */
+  private async runIdleWithLock(threadId: string): Promise<void> {
     this.inFlight.add(threadId);
     try {
-      await task();
+      await this.evaluateIdleThread(threadId);
     } finally {
       this.inFlight.delete(threadId);
       if (!this.lifecycle.signal.aborted && this.pendingIdle.delete(threadId)) {
-        void this.withThreadLock(threadId, () =>
-          this.evaluateIdleThread(threadId),
-        );
+        void this.runIdleWithLock(threadId);
+      } else if (this.store.peek(threadId) === null) {
+        this.threadEpoch.delete(threadId);
       }
     }
   }
@@ -136,53 +147,85 @@ export class AutoCompactor {
   /** Compacts an idle thread that finished a turn above the opt-in threshold. */
   private async evaluateIdleThread(threadId: string): Promise<void> {
     const startedAt = Date.now();
+    const epoch = this.threadEpoch.get(threadId) ?? INITIAL_EPOCH;
     try {
-      const { threshold, usage, activity, liveThread } = await readIdleContext(
+      const read = await readIdleContext(
         this.client,
         threadId,
         this.lifecycle.signal,
       );
-      if (
-        this.lifecycle.signal.aborted ||
-        threshold === null ||
-        usage === null
-      ) {
+      if (!this.isEpochCurrent(threadId, epoch)) {
         return;
       }
-      if (usage.usedTokens < threshold) {
+      if (read.kind === "below-threshold") {
         this.store.clearAwaitingDrop(threadId);
         return;
       }
       if (
-        activity === null ||
-        !this.isLiveThreadEligible(threadId, liveThread)
+        read.kind !== "ready" ||
+        !this.isLiveThreadEligible(threadId, read.liveThread)
       ) {
         return;
       }
       const state = this.store.ensure(threadId);
-      syncStateWithActivity(state, activity);
+      syncStateWithActivity(state, read.activity);
       const decision = evaluateAutoCompactDecision({
-        enabled: true,
-        threshold,
-        usedTokens: usage.usedTokens,
-        activity,
+        threshold: read.threshold,
+        usedTokens: read.usage.usedTokens,
+        activity: read.activity,
         awaitingDropOrNewTurn: state.awaitingDropOrNewTurn,
         lastAttemptedTurnSeq: state.lastAttemptedIdleTurnSeq,
       });
-      if (decision.action !== DECISION_COMPACT) {
+      if (
+        decision.action !== DECISION_COMPACT ||
+        !this.isEpochCurrent(threadId, epoch)
+      ) {
         return;
       }
+      // Latch before dispatch so a slow timeout or queued idle replay cannot double-compact.
+      this.store.markAttempted(threadId, state, decision.turnSeq);
       await this.client.sendIdleCompact(
         threadId,
         decision.turnSeq,
-        usage,
-        threshold,
+        read.usage,
+        read.threshold,
       );
-      if (this.isCurrentState(threadId, state)) {
-        this.store.markAttempted(threadId, state, decision.turnSeq);
-      }
     } catch (error) {
       this.client.logCheckError(threadId, startedAt, error);
     }
   }
+}
+
+/**
+ * Registers idle-only auto-compaction lifecycle listeners using the shared
+ * plugin settings handle; never subscribes to active-turn event streams or
+ * sends synthetic continuation turns.
+ */
+export function registerAutoCompaction(
+  bb: BbPluginApi,
+  settings: PluginSettingsHandle,
+): void {
+  const lifecycle = new AbortController();
+  const store = new ThreadAutoCompactStore();
+  const compactor = new AutoCompactor(
+    new AutoCompactSdkClient(bb, settings, lifecycle.signal),
+    lifecycle,
+    store,
+  );
+
+  bb.events.on("thread.active", ({ thread }) => {
+    compactor.handleThreadActive(thread.id);
+  });
+  bb.events.on("thread.idle", ({ thread }) =>
+    compactor.handleThreadIdle(thread),
+  );
+  bb.events.on("thread.archived", ({ thread }) => {
+    compactor.forgetThread(thread.id);
+  });
+  bb.events.on("thread.deleted", ({ thread }) => {
+    compactor.forgetThread(thread.id);
+  });
+  bb.onDispose(() => {
+    compactor.dispose();
+  });
 }

@@ -8,7 +8,6 @@ import { z } from "zod";
 import { AUTO_COMPACT_TEXT_BLOCK_TYPE } from "./constants.ts";
 
 const ZERO_COUNT = 0 as const;
-const FIRST_EVENT_INDEX = 0 as const;
 const SINGLE_BLOCK_COUNT = 1 as const;
 const EMPTY_TURN_STATUS = "" as const;
 const COMMAND_RESOURCE_KIND = "command" as const;
@@ -71,7 +70,6 @@ export const AUTO_COMPACT_USAGE_EVENT_TYPES = [
 
 const itemEventDataSchema = z.object({
   item: z.object({
-    id: z.string(),
     type: z.string(),
   }),
 });
@@ -115,7 +113,6 @@ export interface RecentThreadEvent {
 
 /** Captures sequence watermarks needed to prevent stale or duplicate idle triggers. */
 export interface RecentThreadActivity {
-  readonly latestSeq: number;
   readonly latestTurnStartedSeq: number | null;
   readonly latestTurnCompleted: {
     readonly seq: number;
@@ -327,7 +324,6 @@ export function analyzeRecentThreadEvents(
     acc.latestCompactRequestSeq > latestCompactSettlementSeq;
 
   return {
-    latestSeq: events[FIRST_EVENT_INDEX]?.seq ?? ZERO_COUNT,
     latestTurnStartedSeq: acc.latestTurnStartedSeq,
     latestTurnCompleted: acc.latestTurnCompleted,
     latestCompactionBoundarySeq: acc.latestCompactionBoundarySeq,

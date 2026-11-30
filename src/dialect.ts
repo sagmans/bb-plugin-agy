@@ -1,7 +1,8 @@
 /**
- * Contributes Antigravity-specific maintenance hooks (binary presence health
- * check and on-demand quota collection) to BB's generic ACP bridge while
- * keeping session execution on standard ACP wire semantics.
+ * Contributes Antigravity-specific ACP dialect hooks (binary-presence health
+ * checks and third-party model compliance warnings) alongside a private cached
+ * host quota reader so BB core's generic `system/usage-limits` endpoint never
+ * spawns `agy -p /usage`.
  */
 
 import {
@@ -21,25 +22,22 @@ import {
   LOG_PREFIX,
   THIRD_PARTY_MODEL_WARNING,
 } from "./constants.ts";
-import { readAgyUsage } from "./usage.ts";
+import { GENERIC_USAGE_FAILURE_MESSAGE, readAgyUsage } from "./usage.ts";
+import type { HostUsagePayload } from "./usage-rpc-contract.ts";
 
 const NOT_INSTALLED_MESSAGE =
   "Antigravity CLI (`agy`) is not installed on this machine." as const;
-
-/** Non-ready probe outcomes that must fail closed to `"unknown"` in BB health checks. */
-export type AgyAccountProbeStatus = "not_installed";
 
 /**
  * Raised when `readAccount` cannot locate the `agy` executable so BB's
  * `getAcpProviderHealth` fails closed instead of reporting `"ready"`.
  */
 export class AgyAccountProbeError extends Error {
-  readonly status: AgyAccountProbeStatus;
+  readonly status = "not_installed" as const;
 
-  constructor(message: string, status: AgyAccountProbeStatus) {
+  constructor(message: string) {
     super(message);
     this.name = "AgyAccountProbeError";
-    this.status = status;
   }
 }
 
@@ -57,7 +55,7 @@ export interface AntigravityDialectDeps {
 interface UsageCacheEntry {
   at: number;
   settled: boolean;
-  readonly value: Promise<ProviderUsageResult>;
+  readonly value: Promise<HostUsagePayload>;
 }
 
 /** Falls back to null if SDK path inspection hits a permission error so health fails closed. */
@@ -97,14 +95,50 @@ function presentAntigravityModel(model: AvailableModel): AvailableModel {
   };
 }
 
+/** Normalizes `ProviderUsageResult` onto the private host RPC wire payload. */
+function toHostUsagePayload(result: ProviderUsageResult): HostUsagePayload {
+  if (!result.supported) {
+    return {
+      status: "error",
+      accountEmail: null,
+      planLabel: null,
+      message: GENERIC_USAGE_FAILURE_MESSAGE,
+    };
+  }
+  const { usage } = result;
+  switch (usage.status) {
+    case "ok":
+      return {
+        status: "ok",
+        accountEmail: usage.accountEmail ?? null,
+        planLabel: usage.planLabel ?? null,
+        windows: usage.windows.map(({ label, usedPercent, resetsAt }) => ({
+          label,
+          usedPercent,
+          resetsAt,
+        })),
+      };
+    case "not_installed":
+    case "unauthenticated":
+    case "expired":
+      return { status: usage.status };
+    case "error":
+      return {
+        status: "error",
+        accountEmail: usage.accountEmail ?? null,
+        planLabel: usage.planLabel ?? null,
+        message: usage.message,
+      };
+  }
+}
+
 /**
- * Builds an isolated Antigravity ACP dialect whose `readAccount` verifies
- * executable presence without spawning `agy -p /usage`, while manual quota
- * refreshes still coalesce in-flight probes and enforce completion-time TTL.
+ * Builds an isolated host quota reader for the private plugin host RPC with
+ * unsettled-probe coalescing, failed-probe eviction, and completion-time TTL.
  */
-export function createAntigravityDialect(
+export function createHostUsageReader(
   deps: AntigravityDialectDeps = {},
-): AcpDialect {
+): () => Promise<HostUsagePayload> {
   const resolveCommand = deps.resolveCommand ?? defaultResolveCommand;
   const readUsage = deps.readUsage ?? readAgyUsage;
   const getNow = deps.now ?? Date.now;
@@ -112,7 +146,7 @@ export function createAntigravityDialect(
 
   let cached: UsageCacheEntry | null = null;
 
-  const getCachedUsage = (): Promise<ProviderUsageResult> => {
+  return (): Promise<HostUsagePayload> => {
     const timestamp = getNow();
     if (
       cached !== null &&
@@ -123,7 +157,7 @@ export function createAntigravityDialect(
 
     const probe = (async () => {
       const resolved = (await resolveCommand(AGY_COMMAND)) ?? AGY_COMMAND;
-      return readUsage(resolved, process.env);
+      return toHostUsagePayload(await readUsage(resolved, process.env));
     })();
     const entry: UsageCacheEntry = {
       at: timestamp,
@@ -139,8 +173,8 @@ export function createAntigravityDialect(
       }
     };
 
-    probe.then((result) => {
-      if (result.supported && result.usage.status === "ok") {
+    probe.then((payload) => {
+      if (payload.status === "ok") {
         entry.settled = true;
         entry.at = getNow();
         return;
@@ -149,6 +183,18 @@ export function createAntigravityDialect(
     }, evictIfCurrent);
     return entry.value;
   };
+}
+
+/**
+ * Builds an isolated Antigravity ACP dialect whose `readAccount` verifies
+ * executable presence without spawning `agy -p /usage` and whose bridge
+ * `readUsage` returns `{ supported: false }` so generic `system/usage-limits`
+ * calls cannot bypass `UsageSource`'s manual-refresh and cooldown gates.
+ */
+export function createAntigravityDialect(
+  deps: Pick<AntigravityDialectDeps, "resolveCommand"> = {},
+): AcpDialect {
+  const resolveCommand = deps.resolveCommand ?? defaultResolveCommand;
 
   return {
     id: ACP_DIALECT_ID,
@@ -164,17 +210,20 @@ export function createAntigravityDialect(
       readAccount: async () => {
         const resolved = await resolveCommand(AGY_COMMAND);
         if (resolved === null) {
-          throw new AgyAccountProbeError(
-            NOT_INSTALLED_MESSAGE,
-            "not_installed",
-          );
+          throw new AgyAccountProbeError(NOT_INSTALLED_MESSAGE);
         }
         return { email: null };
       },
-      readUsage: () => getCachedUsage(),
+      // Manual quota reads run exclusively through the plugin's private host RPC
+      // after `UsageSource` validates refresh, settings, and cooldown guards.
+      readUsage: async () => ({ supported: false }),
     },
   };
 }
 
 /** Shared host-daemon dialect registered by `host.ts`. */
 export const antigravityDialect: AcpDialect = createAntigravityDialect();
+
+/** Shared private host quota reader registered by `host.ts`. */
+export const readHostAgyUsage: () => Promise<HostUsagePayload> =
+  createHostUsageReader();

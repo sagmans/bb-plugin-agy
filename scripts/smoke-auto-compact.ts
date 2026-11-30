@@ -1,11 +1,11 @@
 /**
  * Verifies opt-in idle-only auto-compaction defaults, zero-send guarantees,
- * policy boundary guards, LRU state tracking, and registration topic wiring so
- * regressions fail `npm run smoke` deterministically offline.
+ * active/archive TOCTOU epoch guards, policy boundary checks, LRU tracking,
+ * and registration topic wiring deterministically offline.
  */
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { AutoCompactor } from "../src/auto-compact.ts";
+import { AutoCompactor, registerAutoCompaction } from "../src/auto-compact.ts";
 import {
   analyzeRecentThreadEvents,
   type RecentThreadEvent,
@@ -15,13 +15,14 @@ import {
   DECISION_COMPACT,
   IDLE_THREAD_STATUS,
 } from "../src/auto-compact-policy.ts";
-import { registerAutoCompaction } from "../src/auto-compact-registration.ts";
 import { ThreadAutoCompactStore } from "../src/auto-compact-state.ts";
 import {
-  AUTO_COMPACT_ENABLED_DEFAULT,
+  AUTO_COMPACT_ENABLED_SETTING_KEY,
   AUTO_COMPACT_TOKEN_THRESHOLD_DEFAULT,
+  MANUAL_USAGE_REFRESH_ENABLED_SETTING_KEY,
   PROVIDER_ID,
 } from "../src/constants.ts";
+import { definePluginSettings } from "../src/settings.ts";
 import {
   ABOVE_THRESHOLD_USAGE,
   ACTIVE_THREAD_STATUS,
@@ -140,7 +141,60 @@ function verifyStoreEvictionAndDropRearm(): boolean {
   );
 }
 
-/** Verifies `AutoCompactor` skips active threads, compacts idle once, and cancels deferred idle on active. */
+/** Verifies in-flight idle reads bail out cleanly on `thread.active` or `forgetThread`. */
+async function runToctouEpochGuardScenario(expect: ExpectFn): Promise<void> {
+  const actions: string[] = [];
+  const activity = completedTurnActivity({
+    seq: SEQ_USAGE_UPDATE,
+    type: USAGE_UPDATED_EVENT,
+  });
+  let releaseRead = () => {};
+  const store = new ThreadAutoCompactStore();
+  const client = createSmokeCompactorClient(actions, {
+    readRecentActivity: async () => {
+      await new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      });
+      return activity;
+    },
+  });
+  const compactor = new AutoCompactor(client, new AbortController(), store);
+  const idlePrimary = makeThreadCandidate(
+    THREAD_ID_PRIMARY,
+    IDLE_THREAD_STATUS,
+  );
+  const idleSecondary = makeThreadCandidate(
+    THREAD_ID_SECONDARY,
+    IDLE_THREAD_STATUS,
+  );
+
+  const racedActive = compactor.handleThreadIdle(idlePrimary);
+  await new Promise<void>((resolve) => setTimeout(resolve, ZERO_COUNT));
+  compactor.handleThreadActive(THREAD_ID_PRIMARY);
+  releaseRead();
+  await racedActive;
+
+  const racedForget = compactor.handleThreadIdle(idleSecondary);
+  await new Promise<void>((resolve) => setTimeout(resolve, ZERO_COUNT));
+  compactor.forgetThread(THREAD_ID_SECONDARY);
+  releaseRead();
+  await racedForget;
+  compactor.dispose();
+
+  expect(
+    "auto-compact-toctou-epoch-guards",
+    actions.length === ZERO_COUNT &&
+      store.peek(THREAD_ID_PRIMARY) === null &&
+      store.peek(THREAD_ID_SECONDARY) === null,
+    {
+      actions,
+      primaryStored: store.peek(THREAD_ID_PRIMARY) !== null,
+      secondaryStored: store.peek(THREAD_ID_SECONDARY) !== null,
+    },
+  );
+}
+
+/** Verifies `AutoCompactor` skips active threads and compacts an idle turn at most once. */
 async function runAutoCompactLifecycleScenarios(
   expect: ExpectFn,
 ): Promise<void> {
@@ -150,60 +204,42 @@ async function runAutoCompactLifecycleScenarios(
     seq: SEQ_USAGE_UPDATE,
     type: USAGE_UPDATED_EVENT,
   });
-  let releaseFirst = () => {};
-  let firstReadEntered = false;
+  const compactor = new AutoCompactor(
+    createSmokeCompactorClient(actions, {
+      readRecentActivity: async () => activity,
+    }),
+    new AbortController(),
+  );
 
-  const client = createSmokeCompactorClient(actions, {
-    readRecentActivity: async () => {
-      if (!firstReadEntered) {
-        firstReadEntered = true;
-        await new Promise<void>((resolve) => {
-          releaseFirst = resolve;
-        });
-      }
-      return activity;
-    },
-  });
-
-  const compactor = new AutoCompactor(client, new AbortController());
   await compactor.handleThreadIdle(
     makeThreadCandidate(THREAD_ID_PRIMARY, ACTIVE_THREAD_STATUS),
   );
-  const actionsAfterActive = [...actions];
-
   const idlePrimary = makeThreadCandidate(
     THREAD_ID_PRIMARY,
     IDLE_THREAD_STATUS,
   );
-  const firstIdle = compactor.handleThreadIdle(idlePrimary);
-  await new Promise<void>((resolve) => setTimeout(resolve, ZERO_COUNT));
   await compactor.handleThreadIdle(idlePrimary);
-  compactor.handleThreadActive(THREAD_ID_PRIMARY);
-  releaseFirst();
-  await firstIdle;
   await compactor.handleThreadIdle(idlePrimary);
   compactor.dispose();
 
   expect(
     "auto-compact-idle-only-lifecycle",
     storeHealthy &&
-      actionsAfterActive.length === ZERO_COUNT &&
       JSON.stringify(actions) === JSON.stringify(["idle-compact"]),
-    { storeHealthy, actionsAfterActive, actions },
+    { storeHealthy, actions },
   );
 }
 
-/** Verifies registration defaults disabled, never subscribes to active events, and never calls `threads.send`. */
-async function runAutoCompactRegistrationScenarios(
-  expect: ExpectFn,
-): Promise<void> {
-  let enabled: boolean = AUTO_COMPACT_ENABLED_DEFAULT;
-  let sendCalls = 0;
-  let compactCalls = 0;
-  let contextReads = 0;
+/** Builds a minimal BB plugin stub capturing setting defaults, event topics, and SDK calls. */
+function createRegistrationStub(
+  getEnabled: () => unknown,
+  counters: { sends: number; compacts: number; contexts: number },
+) {
   const topics: string[] = [];
   const listeners = new Map<string, ThreadListener>();
+  let definedSchema: Record<string, { default?: unknown }> = {};
   let dispose = () => {};
+  const idleThread = makeThreadCandidate(THREAD_ID_PRIMARY, IDLE_THREAD_STATUS);
   const history: RecentThreadEvent[] = [
     {
       seq: SEQ_TURN_COMPLETE,
@@ -213,18 +249,20 @@ async function runAutoCompactRegistrationScenarios(
     { seq: SEQ_USAGE_UPDATE, type: USAGE_UPDATED_EVENT },
     { seq: SEQ_TURN_START, type: TURN_STARTED_EVENT },
   ];
-  const idleThread = makeThreadCandidate(THREAD_ID_PRIMARY, IDLE_THREAD_STATUS);
 
   const bb = {
     pluginId: PROVIDER_ID,
     settings: {
-      define: () => ({
-        get: async () => ({
-          manualUsageRefreshEnabled: true,
-          autoCompactEnabled: enabled,
-          autoCompactTokenThreshold: AUTO_COMPACT_TOKEN_THRESHOLD_DEFAULT,
-        }),
-      }),
+      define: (schema: Record<string, { default?: unknown }>) => {
+        definedSchema = schema;
+        return {
+          get: async () => ({
+            manualUsageRefreshEnabled: true,
+            autoCompactEnabled: getEnabled(),
+            autoCompactTokenThreshold: AUTO_COMPACT_TOKEN_THRESHOLD_DEFAULT,
+          }),
+        };
+      },
     },
     events: {
       on: (topic: string, listener: ThreadListener) => {
@@ -239,7 +277,7 @@ async function runAutoCompactRegistrationScenarios(
       threads: {
         get: async () => idleThread,
         context: async () => {
-          contextReads += 1;
+          counters.contexts += 1;
           return { usage: ABOVE_THRESHOLD_USAGE };
         },
         events: {
@@ -247,50 +285,78 @@ async function runAutoCompactRegistrationScenarios(
             history.filter((event) => types.includes(event.type)),
         },
         send: async () => {
-          sendCalls += 1;
+          counters.sends += 1;
           return { delivery: "sent" };
         },
         compact: async () => {
-          compactCalls += 1;
+          counters.compacts += 1;
         },
       },
     },
     log: { info: () => {}, warn: () => {}, error: () => {} },
   } as unknown as BbPluginApi;
 
-  registerAutoCompaction(bb);
-  const idleListener = listeners.get(IDLE_TOPIC);
-  const activeListener = listeners.get(ACTIVE_TOPIC);
-  await idleListener?.({ thread: idleThread });
-  const countsWhenDisabled = { sendCalls, compactCalls, contextReads };
+  return {
+    bb,
+    idleThread,
+    topics,
+    listeners,
+    getSchema: () => definedSchema,
+    dispose: () => dispose(),
+  };
+}
+
+/** Verifies schema defaults, strict boolean gating, no active-events listener, and zero sends. */
+async function runAutoCompactRegistrationScenarios(
+  expect: ExpectFn,
+): Promise<void> {
+  let enabled: unknown = false;
+  const counters = { sends: 0, compacts: 0, contexts: 0 };
+  const stub = createRegistrationStub(() => enabled, counters);
+
+  const settings = definePluginSettings(stub.bb);
+  registerAutoCompaction(stub.bb, settings);
+  const schema = stub.getSchema();
+  const idleListener = stub.listeners.get(IDLE_TOPIC);
+  const activeListener = stub.listeners.get(ACTIVE_TOPIC);
+
+  await idleListener?.({ thread: stub.idleThread });
+  enabled = "false";
+  await idleListener?.({ thread: stub.idleThread });
+  const countsWhenDisabled = { ...counters };
 
   enabled = true;
-  await idleListener?.({ thread: idleThread });
-  activeListener?.({ thread: idleThread });
-  dispose();
+  await idleListener?.({ thread: stub.idleThread });
+  activeListener?.({ thread: stub.idleThread });
+  stub.dispose();
 
   expect(
     "auto-compact-opt-in-and-zero-send",
-    !topics.includes(ACTIVE_EVENTS_TOPIC) &&
-      countsWhenDisabled.sendCalls === ZERO_COUNT &&
-      countsWhenDisabled.compactCalls === ZERO_COUNT &&
-      countsWhenDisabled.contextReads === ZERO_COUNT &&
-      sendCalls === ZERO_COUNT &&
-      compactCalls === SINGLE_CALL,
-    { topics, countsWhenDisabled, sendCalls, compactCalls },
+    schema[AUTO_COMPACT_ENABLED_SETTING_KEY]?.default === false &&
+      schema[MANUAL_USAGE_REFRESH_ENABLED_SETTING_KEY]?.default === true &&
+      !stub.topics.includes(ACTIVE_EVENTS_TOPIC) &&
+      countsWhenDisabled.sends === ZERO_COUNT &&
+      countsWhenDisabled.compacts === ZERO_COUNT &&
+      countsWhenDisabled.contexts === ZERO_COUNT &&
+      counters.sends === ZERO_COUNT &&
+      counters.compacts === SINGLE_CALL,
+    {
+      autoCompactDefault: schema[AUTO_COMPACT_ENABLED_SETTING_KEY]?.default,
+      manualRefreshDefault:
+        schema[MANUAL_USAGE_REFRESH_ENABLED_SETTING_KEY]?.default,
+      topics: stub.topics,
+      countsWhenDisabled,
+      counters,
+    },
   );
 }
 
-/** Runs all offline idle-only auto-compaction policy, store, and registration smoke scenarios. */
+/** Runs all offline idle-only auto-compaction policy, TOCTOU, store, and registration scenarios. */
 export async function runAutoCompactSmokeScenarios(
   expect: ExpectFn,
 ): Promise<void> {
-  expect(
-    "auto-compact-default-disabled",
-    (AUTO_COMPACT_ENABLED_DEFAULT as boolean) === false,
-    { defaultEnabled: AUTO_COMPACT_ENABLED_DEFAULT },
-  );
   runAutoCompactPolicyScenarios(expect);
+  await runToctouEpochGuardScenario(expect);
   await runAutoCompactLifecycleScenarios(expect);
   await runAutoCompactRegistrationScenarios(expect);
 }

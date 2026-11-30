@@ -30,13 +30,14 @@ import {
 } from "./constants.ts";
 import type { PluginSettingsHandle } from "./settings.ts";
 
+const SETTINGS_READ_OPERATION = "auto-compact.read-settings" as const;
 const TRIGGER_IDLE_OPERATION = "auto-compact.trigger" as const;
 const CHECK_OPERATION = "auto-compact.check" as const;
 const INVALID_CONFIG_OPERATION = "auto-compact.invalid-config" as const;
 const EVENT_ORDER_DESC = "desc" as const;
 
 /** Domain error raised when plugin disposal cancels an in-flight RPC wait. */
-export class AutoCompactAbortedError extends Error {
+class AutoCompactAbortedError extends Error {
   constructor(operation: string) {
     super(`${operation} aborted by plugin disposal`);
     this.name = "AutoCompactAbortedError";
@@ -52,10 +53,10 @@ export class AutoCompactRequestTimeoutError extends Error {
 }
 
 /**
- * Bounds RPCs whose SDK signature lacks a native AbortSignal using a lazy thunk
- * so disposed calls never start and late rejections never crash Node 22.
+ * Bounds SDK reads lacking a native AbortSignal using a lazy thunk so disposed
+ * calls never start and late rejections never crash Node 22.
  */
-export async function awaitWithTimeout<T>(
+async function awaitWithTimeout<T>(
   run: () => Promise<T>,
   lifecycleSignal: AbortSignal,
   operation: string,
@@ -131,10 +132,15 @@ export class AutoCompactSdkClient {
     ]);
   }
 
-  /** Validates plugin settings at the boundary, returning null when disabled or malformed. */
+  /** Validates plugin settings at the boundary, failing closed unless strictly `true`. */
   async readActiveThreshold(threadId: string): Promise<number | null> {
-    const config = await this.settings.get();
-    if (this.lifecycleSignal.aborted || !config.autoCompactEnabled) {
+    const config = await awaitWithTimeout(
+      () => this.settings.get(),
+      this.lifecycleSignal,
+      SETTINGS_READ_OPERATION,
+      AUTO_COMPACT_READ_TIMEOUT_MS,
+    );
+    if (this.lifecycleSignal.aborted || config.autoCompactEnabled !== true) {
       return null;
     }
     const parsed = autoCompactThresholdSchema.safeParse(

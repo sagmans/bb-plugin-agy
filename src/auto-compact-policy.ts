@@ -19,7 +19,6 @@ const DECISION_SKIP = "skip" as const;
 export const IDLE_THREAD_STATUS = "idle" as const;
 export const DECISION_COMPACT = "compact" as const;
 
-const SKIP_DISABLED = "disabled" as const;
 const SKIP_INVALID_THRESHOLD = "invalid-threshold" as const;
 const SKIP_MISSING_USAGE = "missing-usage" as const;
 const SKIP_BELOW_THRESHOLD = "below-threshold" as const;
@@ -32,7 +31,6 @@ const SKIP_AWAITING_DROP = "awaiting-drop-or-new-turn" as const;
 
 /** Typed skip reasons so diagnostic logs and policy callers never rely on arbitrary strings. */
 export type AutoCompactSkipReason =
-  | typeof SKIP_DISABLED
   | typeof SKIP_INVALID_THRESHOLD
   | typeof SKIP_MISSING_USAGE
   | typeof SKIP_BELOW_THRESHOLD
@@ -82,7 +80,6 @@ export interface ContextUsageSnapshot {
 
 /** Inputs required to evaluate opt-in idle compaction for one completed turn. */
 export interface AutoCompactDecisionInput {
-  readonly enabled: boolean;
   readonly threshold: number;
   readonly usedTokens: number | null;
   readonly activity: RecentThreadActivity;
@@ -115,15 +112,12 @@ export function isEligibleAutoCompactThread(
   );
 }
 
-/** Rejects compaction turns, disabled settings, malformed thresholds, and sub-threshold usage. */
+/** Rejects compaction turns, malformed thresholds, and sub-threshold usage. */
 function evaluateUsageSkipReason(
   input: AutoCompactDecisionInput,
 ): AutoCompactSkipReason | null {
   if (input.activity.isCompactionTurn) {
     return SKIP_COMPACTION_TURN;
-  }
-  if (!input.enabled) {
-    return SKIP_DISABLED;
   }
   if (!autoCompactThresholdSchema.safeParse(input.threshold).success) {
     return SKIP_INVALID_THRESHOLD;

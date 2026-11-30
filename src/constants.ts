@@ -44,8 +44,8 @@ export const AGY_LOGIN_COMMAND = [
 ].join(" ");
 
 /**
- * Queries account quota in non-interactive print mode so usage polling never
- * opens an agent session or consumes model tokens.
+ * Queries account quota in non-interactive print mode on explicit manual
+ * refresh so checking quota never opens an agent session or consumes tokens.
  */
 export const AGY_USAGE_ARGS: readonly string[] = [
   "-p",
@@ -60,6 +60,13 @@ export const AGY_USAGE_ARGS: readonly string[] = [
  */
 export const USAGE_TIMEOUT_MS = 20_000 as const;
 
+/**
+ * Bounds the server-to-host private usage RPC slightly above `USAGE_TIMEOUT_MS`
+ * plus kill-settle cleanup so subprocess timeouts report cleanly rather than
+ * hitting the outer host RPC deadline first.
+ */
+export const HOST_USAGE_RPC_TIMEOUT_MS = 30_000 as const;
+
 /** Guards memory if CLI output ever misbehaves; normal JSON is ~2 KiB. */
 export const USAGE_MAX_BUFFER_BYTES = 1_048_576 as const;
 
@@ -70,8 +77,8 @@ export const USAGE_MAX_BUFFER_BYTES = 1_048_576 as const;
 export const USAGE_KILL_SETTLE_TIMEOUT_MS = 1_000 as const;
 
 /**
- * Coalesces simultaneous `provider/health` and `provider/usage` probes on the
- * host daemon while staying short enough for manual UI refreshes.
+ * Coalesces concurrent manual quota refreshes on the host worker without
+ * masking explicit post-cooldown checks.
  */
 export const BRIDGE_USAGE_CACHE_TTL_MS = 10_000 as const;
 

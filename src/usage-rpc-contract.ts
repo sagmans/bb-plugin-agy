@@ -1,10 +1,10 @@
 /**
- * Defines BB's `provider-usage.v1` RPC contract and pure host-to-UI quota
- * window mappers so schema validation and sidebar label rules stay decoupled
- * from server caching and host I/O orchestration.
+ * Defines BB's discoverable `provider-usage.v1` RPC contract, the private
+ * server-to-host manual usage RPC contract, and pure quota window mappers so
+ * schema validation and sidebar label rules stay decoupled from I/O.
  */
 
-import { type BbPluginApi, defineRpcContract } from "@get-bb/plugin-sdk";
+import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
   FIVE_HOUR_WINDOW_LABEL,
@@ -15,12 +15,11 @@ import {
 
 export const LIST_METHOD = "provider-usage.v1.listResources" as const;
 export const GET_METHOD = "provider-usage.v1.getResource" as const;
+export const HOST_READ_USAGE_METHOD = "agy.host.readUsage" as const;
 export const USAGE_RPC_DESCRIPTION =
   "Host-local Antigravity quota usage. Inventory reads metadata only." as const;
 
 export const DISCONNECTED_HOST_MESSAGE = "Machine is disconnected." as const;
-export const MISSING_PROVIDER_USAGE_MESSAGE =
-  "Antigravity returned no usage information." as const;
 export const COLLECTION_FAILED_MESSAGE =
   "Usage could not be collected from this machine." as const;
 export const REMOVED_RESOURCE_MESSAGE =
@@ -105,6 +104,30 @@ const resourceUsageSchema = z.object({
   usage: usageSchema,
 });
 
+const hostWindowSchema = z.object({
+  label: z.string().min(1),
+  usedPercent: z.number(),
+  resetsAt: z.string().nullable(),
+});
+
+const hostUsagePayloadSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("ok"),
+    accountEmail: z.string().nullable(),
+    planLabel: z.string().nullable(),
+    windows: z.array(hostWindowSchema),
+  }),
+  z.object({ status: z.literal("not_installed") }),
+  z.object({ status: z.literal("unauthenticated") }),
+  z.object({ status: z.literal("expired") }),
+  z.object({
+    status: z.literal("error"),
+    accountEmail: z.string().nullable(),
+    planLabel: z.string().nullable(),
+    message: z.string(),
+  }),
+]);
+
 /** Discoverable RPC contract expected by BB's Provider usage UI surfaces. */
 export const usageSourceContract = defineRpcContract({
   [LIST_METHOD]: {
@@ -120,20 +143,20 @@ export const usageSourceContract = defineRpcContract({
   },
 });
 
+/**
+ * Private plugin-only host RPC contract invoked strictly after `UsageSource`
+ * enforces manual-refresh, settings, and cooldown gates so generic core
+ * `system/usage-limits` callers can never spawn `agy -p /usage`.
+ */
+export const hostUsageContract = defineRpcContract({
+  [HOST_READ_USAGE_METHOD]: {
+    input: z.object({}),
+    output: hostUsagePayloadSchema,
+  },
+});
+
 export type ResourceUsage = z.output<typeof resourceUsageSchema>;
-
-/** Isolates the bridge wire payload from the public `provider-usage.v1` RPC schema. */
-export type BridgeUsage = NonNullable<
-  Awaited<ReturnType<BbPluginApi["sdk"]["system"]["usageLimits"]>>[string]
->;
-
-const bridgeWindowSchema = z
-  .object({
-    label: z.string().min(1),
-    usedPercent: z.number(),
-    resetsAt: z.string().nullable(),
-  })
-  .passthrough();
+export type HostUsagePayload = z.output<typeof hostUsagePayloadSchema>;
 
 /** Validates untrusted `resourceId` strings received over the RPC boundary. */
 export const resourceIdSchema = z.tuple([
@@ -197,9 +220,10 @@ export function unavailable(
 
 type Usage = ResourceUsage["usage"];
 type UsageWindow = Extract<Usage, { status: "ok" }>["windows"][number];
+type HostWindow = z.output<typeof hostWindowSchema>;
 
 /** Only `ok` and `error` results carry account details; other states hide them. */
-function accountFields(raw: BridgeUsage) {
+function accountFields(raw: HostUsagePayload) {
   const hasAccount = raw.status === "ok" || raw.status === "error";
   return {
     plan: null,
@@ -212,23 +236,22 @@ function accountFields(raw: BridgeUsage) {
  * Reconstructs BB's typed window metadata from the host label while prefixing
  * `index` so two groups with identical window names keep distinct React keys.
  */
-function toWindow(window: unknown, index: number): UsageWindow {
-  const parsed = bridgeWindowSchema.parse(window);
-  const kind = windowKind(parsed.label);
+function toWindow(window: HostWindow, index: number): UsageWindow {
+  const kind = windowKind(window.label);
   const isCustom = kind === CUSTOM_KIND;
   return {
     kind,
-    id: `${index}:${parsed.label}`,
-    label: isCustom ? customLabel(parsed.label) : parsed.label,
-    usedPercent: Math.max(MIN_USED_PERCENT, parsed.usedPercent),
-    resetsAt: parsed.resetsAt,
-    model: isCustom ? null : windowModel(parsed.label),
+    id: `${index}:${window.label}`,
+    label: isCustom ? customLabel(window.label) : window.label,
+    usedPercent: Math.max(MIN_USED_PERCENT, window.usedPercent),
+    resetsAt: window.resetsAt,
+    model: isCustom ? null : windowModel(window.label),
     cost: null,
   };
 }
 
-/** Enforces compile-time exhaustiveness via `never` if the SDK adds new statuses. */
-function toUsage(raw: BridgeUsage): Usage {
+/** Enforces compile-time exhaustiveness via `never` if new statuses are added. */
+function toUsage(raw: HostUsagePayload): Usage {
   const base = accountFields(raw);
   switch (raw.status) {
     case "ok":
@@ -244,17 +267,17 @@ function toUsage(raw: BridgeUsage): Usage {
   }
 }
 
-/** Fails loudly if the SDK adds a usage status this plugin does not map yet. */
+/** Fails loudly if the host RPC contract adds a usage status this mapper omits. */
 function unhandledStatus(raw: never): never {
   throw new Error(`Unhandled usage status: ${JSON.stringify(raw)}`);
 }
 
 /**
- * Keeps RPC shape conversion pure so `UsageSource.load` owns only host checks,
- * caching, and error boundaries.
+ * Keeps RPC shape conversion pure so `UsageSource` owns only host checks,
+ * manual-refresh gating, cooldowns, and error boundaries.
  */
 export function toResourceUsage(
-  raw: BridgeUsage,
+  raw: HostUsagePayload,
   previous: ResourceUsage | undefined,
   now: number = Date.now(),
 ): ResourceUsage {

@@ -1,7 +1,7 @@
 /**
- * Exercises host dialect fail-closed account probes, unsettled cache coalescing,
- * completion-time TTL refresh, and server `UsageSource` window label mapping,
- * refresh queuing, and host removal/disconnect states without a live BB daemon.
+ * Exercises non-spawning host dialect account/usage hooks, private host quota
+ * cache coalescing, and server `UsageSource` passive suppression, cooldowns,
+ * window label mapping, and host removal/disconnect states offline.
  */
 
 import type { ProviderUsageResult } from "@get-bb/plugin-sdk/provider-bridge";
@@ -13,12 +13,12 @@ import {
 } from "../src/constants.ts";
 import {
   AgyAccountProbeError,
-  type AgyAccountProbeStatus,
   createAntigravityDialect,
+  createHostUsageReader,
 } from "../src/dialect.ts";
 import {
-  type BridgeUsage,
   DISCONNECTED_HOST_MESSAGE,
+  type HostUsagePayload,
   REMOVED_RESOURCE_MESSAGE,
   resourceId,
 } from "../src/usage-rpc-contract.ts";
@@ -79,43 +79,24 @@ class HttpStatusError extends Error {
   }
 }
 
-/** Verifies `readAccount` checks executable presence without spawning `agy -p /usage`. */
-async function runDialectAccountScenarios(expect: ExpectFn): Promise<void> {
-  let usageReads = 0;
+/** Verifies `readAccount` checks executable presence and bridge `readUsage` never spawns. */
+async function runDialectMaintenanceScenarios(expect: ExpectFn): Promise<void> {
   const installedDialect = createAntigravityDialect({
     resolveCommand: async () => AGY_COMMAND,
-    readUsage: async () => {
-      usageReads += 1;
-      return {
-        supported: true,
-        usage: {
-          status: "ok",
-          accountEmail: null,
-          planLabel: null,
-          windows: [],
-        },
-      };
-    },
   });
 
   const okAccount = await installedDialect.maintenance?.readAccount();
+  const bridgeUsage = await installedDialect.maintenance?.readUsage();
   expect(
-    "dialect-account-no-usage-spawn",
-    okAccount !== null &&
-      okAccount?.email === null &&
-      usageReads === ZERO_CALLS,
-    { okAccount, usageReads },
+    "dialect-account-and-bridge-usage-no-spawn",
+    okAccount?.email === null && bridgeUsage?.supported === false,
+    { okAccount, bridgeUsage },
   );
 
   const missingDialect = createAntigravityDialect({
     resolveCommand: async () => null,
-    readUsage: async () => {
-      usageReads += 1;
-      return { supported: true, usage: { status: "not_installed" } };
-    },
   });
-
-  let caughtStatus: AgyAccountProbeStatus | null = null;
+  let caughtStatus: string | null = null;
   try {
     await missingDialect.maintenance?.readAccount();
   } catch (error) {
@@ -123,29 +104,27 @@ async function runDialectAccountScenarios(expect: ExpectFn): Promise<void> {
       caughtStatus = error.status;
     }
   }
-  expect(
-    "dialect-account-missing-binary",
-    caughtStatus === "not_installed" && usageReads === ZERO_CALLS,
-    { caughtStatus, usageReads },
-  );
+  expect("dialect-account-missing-binary", caughtStatus === "not_installed", {
+    caughtStatus,
+  });
 }
 
 /**
- * Verifies `cachedUsage` reuses unsettled probes past TTL, evicts failed probes,
- * and measures the 10 s cache window from probe completion rather than launch.
+ * Verifies the private host quota reader reuses unsettled probes past TTL,
+ * evicts failed probes, and measures cache TTL from probe completion.
  */
-async function runDialectCacheScenarios(expect: ExpectFn): Promise<void> {
+async function runHostUsageCacheScenarios(expect: ExpectFn): Promise<void> {
   let clock: number = INITIAL_CLOCK_MS;
   let spawnCount = 0;
   let resolveSlowProbe: ((value: ProviderUsageResult) => void) | undefined;
 
-  const dialect = createAntigravityDialect({
+  const readHostUsage = createHostUsageReader({
     now: () => clock,
     cacheTtlMs: TEST_CACHE_TTL_MS,
     resolveCommand: async () => AGY_COMMAND,
     readUsage: () => {
       spawnCount += 1;
-      if (spawnCount <= 2) {
+      if (spawnCount <= TWO_CALLS) {
         return new Promise((resolve) => {
           resolveSlowProbe = resolve;
         });
@@ -162,11 +141,11 @@ async function runDialectCacheScenarios(expect: ExpectFn): Promise<void> {
     },
   });
 
-  const firstCall = dialect.maintenance?.readUsage();
+  const firstCall = readHostUsage();
   await Promise.resolve();
   clock += PAST_TTL_CLOCK_MS;
-  const secondCallWhileUnsettled = dialect.maintenance?.readUsage();
-  const dedupedPastTtl = spawnCount === 1;
+  const secondCallWhileUnsettled = readHostUsage();
+  const dedupedPastTtl = spawnCount === ONE_CALL;
   resolveSlowProbe?.({
     supported: true,
     usage: {
@@ -178,7 +157,7 @@ async function runDialectCacheScenarios(expect: ExpectFn): Promise<void> {
   });
   await Promise.all([firstCall, secondCallWhileUnsettled]);
 
-  const slowOkCall = dialect.maintenance?.readUsage();
+  const slowOkCall = readHostUsage();
   await Promise.resolve();
   clock += PAST_TTL_CLOCK_MS;
   resolveSlowProbe?.({
@@ -187,11 +166,11 @@ async function runDialectCacheScenarios(expect: ExpectFn): Promise<void> {
   });
   await slowOkCall;
   clock += WITHIN_TTL_CLOCK_MS;
-  await dialect.maintenance?.readUsage();
+  await readHostUsage();
 
   expect(
-    "dialect-cache-dedup-and-eviction",
-    dedupedPastTtl && spawnCount === 2,
+    "host-usage-cache-dedup-and-eviction",
+    dedupedPastTtl && spawnCount === TWO_CALLS,
     { dedupedPastTtl, spawnCount },
   );
 }
@@ -203,7 +182,7 @@ function createMockUsageBackend(options: {
   isManualRefreshEnabled?: () => Promise<boolean>;
   now?: () => number;
   cooldownMs?: number;
-  readLimits: (refresh: boolean) => Promise<BridgeUsage>;
+  readHostUsage: () => Promise<HostUsagePayload>;
 }): UsageSourceBackend {
   const statusOf = options.getHostStatus ?? (() => CONNECTED_STATUS);
   return {
@@ -225,21 +204,46 @@ function createMockUsageBackend(options: {
         displayName: PROVIDER_DISPLAY_NAME,
       },
     ],
-    readUsageLimits: async ({ refresh }) => ({
-      [PROVIDER_ID]: await options.readLimits(refresh),
-    }),
+    readHostUsage: () => options.readHostUsage(),
     isManualRefreshEnabled: options.isManualRefreshEnabled,
     now: options.now,
     cooldownMs: options.cooldownMs,
   };
 }
 
-/** Verifies passive `collect(id, false)` never spawns, manual refresh maps windows, and cooldown applies. */
+/** Verifies disconnected and removed hosts return expected error states. */
+async function verifyHostLifecycleErrors(
+  source: UsageSource,
+  id: string,
+  setDisconnected: () => void,
+  setMissing: () => void,
+  expect: ExpectFn,
+): Promise<void> {
+  setDisconnected();
+  const disconnected = await source.collect(id, true);
+  setMissing();
+  let removedError = "";
+  try {
+    await source.collect(id, true);
+  } catch (error) {
+    removedError = error instanceof Error ? error.message : String(error);
+  }
+  expect(
+    "usage-source-disconnected-and-removed",
+    disconnected.usage.status === "error" &&
+      disconnected.usage.message === DISCONNECTED_HOST_MESSAGE &&
+      removedError === REMOVED_RESOURCE_MESSAGE,
+    { disconnected: disconnected.usage, removedError },
+  );
+}
+
+/** Verifies passive reads never spawn or re-read settings on cache hits, and cooldown applies. */
 async function runUsageSourceMappingScenario(expect: ExpectFn): Promise<void> {
   let hostStatus: string = CONNECTED_STATUS;
   let hostMissing = false;
   let clock: number = INITIAL_CLOCK_MS;
   let calls = 0;
+  let settingsReads = 0;
 
   const source = new UsageSource(
     createMockUsageBackend({
@@ -247,7 +251,11 @@ async function runUsageSourceMappingScenario(expect: ExpectFn): Promise<void> {
       isHostMissing: () => hostMissing,
       now: () => clock,
       cooldownMs: TEST_COOLDOWN_MS,
-      readLimits: async () => {
+      isManualRefreshEnabled: async () => {
+        settingsReads += 1;
+        return true;
+      },
+      readHostUsage: async () => {
         calls += 1;
         return {
           status: "ok",
@@ -270,7 +278,10 @@ async function runUsageSourceMappingScenario(expect: ExpectFn): Promise<void> {
   const callsWithinCooldown = calls;
 
   clock += PAST_COOLDOWN_MS;
+  const settingsReadsBeforePassiveHit = settingsReads;
   const cachedPassivePastTtl = await source.collect(id, false);
+  const passiveHitSkippedSettings =
+    settingsReads === settingsReadsBeforePassiveHit;
   const callsAfterPassivePastTtl = calls;
 
   const refreshedAfterCooldown = await source.collect(id, true);
@@ -291,51 +302,46 @@ async function runUsageSourceMappingScenario(expect: ExpectFn): Promise<void> {
       callsAfterColdPassive === ZERO_CALLS &&
       callsWithinCooldown === ONE_CALL &&
       cachedWithinCooldown.observedAt === collected.observedAt &&
+      passiveHitSkippedSettings &&
       callsAfterPassivePastTtl === ONE_CALL &&
       cachedPassivePastTtl.observedAt === collected.observedAt &&
       calls === TWO_CALLS &&
       refreshedAfterCooldown.observedAt === clock &&
       JSON.stringify(mapped) === JSON.stringify(EXPECTED_MAPPED_WINDOWS),
     {
-      coldPassive: coldPassive.usage,
       callsAfterColdPassive,
       callsWithinCooldown,
+      passiveHitSkippedSettings,
       callsAfterPassivePastTtl,
       calls,
-      mapped,
     },
   );
 
-  hostStatus = DISCONNECTED_STATUS;
-  const disconnected = await source.collect(id, true);
-  hostMissing = true;
-  let removedError = "";
-  try {
-    await source.collect(id, true);
-  } catch (error) {
-    removedError = error instanceof Error ? error.message : String(error);
-  }
-  expect(
-    "usage-source-disconnected-and-removed",
-    disconnected.usage.status === "error" &&
-      disconnected.usage.message === DISCONNECTED_HOST_MESSAGE &&
-      removedError === REMOVED_RESOURCE_MESSAGE,
-    { disconnected: disconnected.usage, removedError },
+  await verifyHostLifecycleErrors(
+    source,
+    id,
+    () => {
+      hostStatus = DISCONNECTED_STATUS;
+    },
+    () => {
+      hostMissing = true;
+    },
+    expect,
   );
 }
 
-/** Verifies failed refreshes retry without cooldown, concurrent refreshes coalesce, and disabled setting fails closed. */
+/** Verifies failed refreshes retry without cooldown, concurrent reads coalesce, and disabled fails closed. */
 async function runUsageSourceRefreshScenario(expect: ExpectFn): Promise<void> {
-  const refreshFlags: boolean[] = [];
+  let hostReads = 0;
   let releaseFirst = () => {};
   let manualEnabled = true;
 
   const source = new UsageSource(
     createMockUsageBackend({
       isManualRefreshEnabled: async () => manualEnabled,
-      readLimits: async (refresh) => {
-        refreshFlags.push(refresh);
-        if (refreshFlags.length === ONE_CALL) {
+      readHostUsage: async () => {
+        hostReads += 1;
+        if (hostReads === ONE_CALL) {
           await new Promise<void>((resolve) => {
             releaseFirst = resolve;
           });
@@ -359,13 +365,13 @@ async function runUsageSourceRefreshScenario(expect: ExpectFn): Promise<void> {
 
   expect(
     "usage-source-refresh-retry-and-disabled-gate",
-    JSON.stringify(refreshFlags) === JSON.stringify([true, true]) &&
+    hostReads === TWO_CALLS &&
       firstOutcome.usage.status === "not_installed" &&
       passiveOutcome.usage.status === "not_installed" &&
       immediateRetry.usage.status === "not_installed" &&
       blockedRefresh.usage.status === "error",
     {
-      refreshFlags,
+      hostReads,
       firstStatus: firstOutcome.usage.status,
       retryStatus: immediateRetry.usage.status,
       blockedUsage: blockedRefresh.usage,
@@ -377,8 +383,8 @@ async function runUsageSourceRefreshScenario(expect: ExpectFn): Promise<void> {
 export async function runRpcAndDialectSmokeScenarios(
   expect: ExpectFn,
 ): Promise<void> {
-  await runDialectAccountScenarios(expect);
-  await runDialectCacheScenarios(expect);
+  await runDialectMaintenanceScenarios(expect);
+  await runHostUsageCacheScenarios(expect);
   await runUsageSourceMappingScenario(expect);
   await runUsageSourceRefreshScenario(expect);
 }

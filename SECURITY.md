@@ -29,10 +29,11 @@ Include reproduction steps, affected commit SHA or version tag, and impact.
   plugin invokes only unmodified `agy acp` for interactive sessions and
   `agy -p /usage --output-format json` on explicit manual quota refreshes.
 - **No background polling or synthetic turn loops:** Passive usage reads
-  (`refresh: false`) and `readAccount` health checks never spawn `agy -p /usage`.
-  Explicit refreshes enforce a 5-minute cooldown after a successful read and can
-  be disabled via `manualUsageRefreshEnabled`. Auto-compaction defaults to off
-  and never steers active turns or sends synthetic continuation prompts.
+  (`refresh: false`), `readAccount` health checks, and generic
+  `system/usage-limits` calls never spawn `agy -p /usage`. Explicit manual
+  refreshes invoke the plugin's private host RPC only after enforcing a 5-minute
+  cooldown and the `manualUsageRefreshEnabled` toggle. Auto-compaction defaults
+  to off and never steers active turns or sends synthetic continuation prompts.
 - **Third-party model compliance warnings:** `presentModel` preserves Gemini
   models as-is and attaches a compliance notice to non-Gemini models because
   Google ACP docs restrict third-party models to JetBrains, Android Studio, Zed,

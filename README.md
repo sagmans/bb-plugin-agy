@@ -72,14 +72,15 @@ bb plugin build . && bb plugin reload agy
   attaches manual-only quota RPCs and idle-only auto-compaction.
 - **`src/auto-compact.ts`, `src/auto-compact-client.ts`,
   `src/auto-compact-state.ts`, `src/auto-compact-policy.ts`,
-  `src/auto-compact-events.ts`, `src/auto-compact-idle-read.ts`,
-  `src/auto-compact-registration.ts`**: Opt-in between-turn idle compaction
-  with bounded LRU watermarks and zero synthetic `threads.send` calls.
+  `src/auto-compact-events.ts`, `src/auto-compact-idle-read.ts`**: Opt-in
+  between-turn idle compaction with epoch TOCTOU guards, bounded LRU watermarks,
+  and zero synthetic `threads.send` calls.
 - **`app.tsx`, `src/icon-spec.ts`, `icons/*.svg`**: Mounts the SVG icon on
   `app.slots.experimental_providerIcon` and `app.experimental_icons`.
 - **`host.ts`, `src/dialect.ts`**: Registers the `agy` ACP dialect with
   non-spawning `readAccount` executable checks, `presentModel` compliance
-  warnings on non-Gemini models, and in-flight usage probe coalescing.
+  warnings on non-Gemini models, and a private host RPC for manual quota reads
+  so generic `system/usage-limits` callers cannot bypass `UsageSource`.
 - **`src/usage.ts`, `src/usage-exec.ts`**: Spawns
   `agy -p /usage --output-format json` on explicit manual refresh with GUI
   `PATH` fallbacks, immediate stop on signed-out OAuth output, and typed
@@ -124,8 +125,9 @@ weekly bucket and a five-hour bucket
   `7d · Claude/GPT` alongside `5h · Gemini` and `5h · Claude/GPT`.
 - **Settings -> Provider usage:** Renders weekly windows with their model group
   (`Weekly · Gemini`, `Weekly · Claude/GPT`) alongside `5h · Gemini` and
-  `5h · Claude/GPT` (`bb settings usage` prints raw host labels
-  `5 hours · …`).
+  `5h · Claude/GPT`. Generic `bb settings usage` intentionally omits `agy` so
+  passive `system/usage-limits` calls cannot bypass the manual refresh toggle
+  and cooldown.
 
 ## Development
 

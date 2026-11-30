@@ -1,15 +1,27 @@
 /**
- * Exposes BB's ACP provider bridge to the host daemon and registers the
- * Antigravity dialect at module initialization so health and quota requests
- * route through `agy` within the same isolated host bundle.
+ * Exposes BB's ACP provider bridge and registers the Antigravity dialect plus
+ * a private host RPC for manual-only quota reads so `system/usage-limits`
+ * callers cannot bypass `UsageSource`'s manual refresh and cooldown gates.
  */
 
+import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import {
   experimental_acpProviderBridge,
   experimental_registerAcpDialect,
 } from "@get-bb/plugin-sdk/provider-bridge/acp";
-import { antigravityDialect } from "./src/dialect.ts";
+import { antigravityDialect, readHostAgyUsage } from "./src/dialect.ts";
+import {
+  HOST_READ_USAGE_METHOD,
+  hostUsageContract,
+} from "./src/usage-rpc-contract.ts";
 
 experimental_registerAcpDialect(antigravityDialect);
 
 export const experimental_providerBridge = experimental_acpProviderBridge;
+
+export default experimental_defineHostEntry({
+  contract: hostUsageContract,
+  handlers: {
+    [HOST_READ_USAGE_METHOD]: () => readHostAgyUsage(),
+  },
+});

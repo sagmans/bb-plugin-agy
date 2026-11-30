@@ -7,7 +7,7 @@
  */
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { registerAutoCompaction } from "./src/auto-compact-registration.ts";
+import { registerAutoCompaction } from "./src/auto-compact.ts";
 import {
   ACP_DIALECT_ID,
   ACP_PROVIDER_FAMILY,
@@ -70,9 +70,10 @@ export default function plugin(bb: BbPluginApi) {
         env: {},
       },
     },
-    // `installation: false` prevents unpinned remote `curl | sh` execution from
-    // BB's UI; `installUrl` directs users to manual vetted CLI installation.
-    maintenance: { health: true, usage: true, installation: false },
+    // `usage: false` keeps generic `system/usage-limits` callers from bypassing
+    // `UsageSource`'s manual-only refresh and cooldown gates; `installation: false`
+    // prevents unpinned remote `curl | sh` execution from BB's UI.
+    maintenance: { health: true, usage: false, installation: false },
     capabilities: {
       supportsServiceTier: false,
       supportsNativeUserQuestion: false,

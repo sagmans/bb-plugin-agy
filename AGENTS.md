@@ -14,15 +14,15 @@ bb loads three bundles from `package.json` → `bb`:
 | Entry / Module | Runs in | Owns |
 | --- | --- | --- |
 | `server.ts` | bb server | Provider registration, startup `pluginId` check, quota RPC + idle auto-compact wiring |
-| `host.ts` | host daemon | ACP bridge registration for the `agy` dialect |
+| `host.ts` | host daemon | ACP bridge registration and private manual-only usage RPC entry |
 | `app.tsx` | bb web UI | Provider SVG icon slots (`agy`, `acp-antigravity-acp`, `agy/agy`) |
 | `src/constants.ts` | shared | IDs, CLI args, cache/cooldown/timeout budgets, customization roots, setting keys |
 | `src/settings.ts` | bb server | Single `bb.settings.define` registration for manual refresh and idle compaction |
 | `src/icon-spec.ts`, `icons/*.svg` | web UI / static | Shared `16x16` icon geometry and palette (checked for parity in smoke) |
-| `src/dialect.ts` | host daemon | Non-spawning `readAccount` binary check, `presentModel` compliance warnings, usage cache |
+| `src/dialect.ts` | host daemon | Non-spawning `readAccount`/bridge `readUsage`, `presentModel` warnings, private host usage reader |
 | `src/usage.ts`, `src/usage-exec.ts` | host daemon | Portable streaming `agy -p /usage`, early OAuth stop, `AgyUsageFailureKind`, bucket normalization |
-| `src/usage-source.ts`, `src/usage-rpc-contract.ts` | bb server | `provider-usage.v1` schema, label mapping, manual-only refresh gate, 5-min cooldown |
-| `src/auto-compact*.ts` | bb server | Event analysis, idle policy, bounded LRU state, bounded idle reads, SDK transport, coordinator |
+| `src/usage-source.ts`, `src/usage-rpc-contract.ts` | bb server | `provider-usage.v1` + private host RPC schemas, label mapping, manual-only refresh gate, 5-min cooldown |
+| `src/auto-compact*.ts` | bb server | Event analysis, idle policy, bounded LRU state, bounded idle reads, SDK transport, coordinator + registration |
 | `skills/agy-provider/SKILL.md` | bb skill loader | Provider, quota, and compaction configuration reference for sessions |
 
 Do not put magic literals inline. Define shared constants in `src/constants.ts`

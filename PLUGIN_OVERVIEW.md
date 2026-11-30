@@ -15,7 +15,7 @@ typeahead, manual quota refresh, and opt-in idle compaction.
 - **Manual-only quota windows:** Click **Refresh** in **Provider usage** or the
   sidebar card to fetch `Gemini` and `Claude/GPT` weekly and five-hour quota
   bars (`7d · …`, `5h · …`) with a 5-minute cooldown. Passive background polling
-  is disabled.
+  and generic `system/usage-limits` probes are disabled.
 - **Consistent provider icon:** Renders across sidebar thread rows, composer
   pickers, thread headers, **Settings -> Providers**, **Settings -> Installed
   plugins**, and both **Provider usage** surfaces.

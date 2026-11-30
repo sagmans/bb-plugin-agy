@@ -92,7 +92,6 @@ export function evaluateSmokePolicy(
   activity: ReturnType<typeof analyzeRecentThreadEvents>,
 ) {
   return evaluateAutoCompactDecision({
-    enabled: true,
     threshold: AUTO_COMPACT_TOKEN_THRESHOLD_DEFAULT,
     usedTokens: ABOVE_THRESHOLD_TOKENS,
     activity,
