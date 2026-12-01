@@ -1,7 +1,7 @@
 /**
- * Coordinates opt-in idle-only context compaction on Antigravity (`agy`)
- * threads between turns without restarting the ACP process and without ever
- * steering active turns or sending synthetic continuation prompts.
+ * Coordinates idle-only context compaction on Antigravity (`agy`) threads
+ * between turns without restarting the ACP process and without ever steering
+ * active turns or sending synthetic continuation prompts.
  */
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -80,7 +80,7 @@ export class AutoCompactor {
     this.invalidateInFlight(threadId);
   }
 
-  /** Evaluates an idle transition for opt-in between-turn compaction only. */
+  /** Evaluates an idle transition for between-turn compaction only. */
   async handleThreadIdle(thread: AutoCompactThreadCandidate): Promise<void> {
     if (this.lifecycle.signal.aborted) {
       return;
@@ -135,7 +135,7 @@ export class AutoCompactor {
     return isEligibleAutoCompactThread(liveThread);
   }
 
-  /** Compacts an idle thread that finished a turn above the opt-in threshold. */
+  /** Compacts an idle thread that finished a turn above the configured threshold. */
   private async evaluateIdleThread(
     threadId: string,
     check: ActiveIdleCheck,

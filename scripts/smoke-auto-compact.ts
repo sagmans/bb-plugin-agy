@@ -1,7 +1,7 @@
 /**
- * Verifies opt-in idle-only auto-compaction defaults, zero-send guarantees,
- * active/archive TOCTOU epoch guards, policy boundary checks, LRU tracking,
- * and registration topic wiring deterministically offline.
+ * Verifies default-on idle-only auto-compaction settings, zero-send guarantees,
+ * active/archive scoped in-flight invalidation guards, policy boundary checks,
+ * LRU tracking, and registration topic wiring deterministically offline.
  */
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";

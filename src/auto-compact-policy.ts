@@ -1,5 +1,5 @@
 /**
- * Evaluates threshold, eligibility, and loop-prevention rules for opt-in idle
+ * Evaluates threshold, eligibility, and loop-prevention rules for idle
  * Antigravity (`agy`) auto-compaction without SDK or network dependencies so
  * between-turn invariants stay deterministically verifiable.
  */
@@ -78,7 +78,7 @@ export interface ContextUsageSnapshot {
   readonly modelContextWindow: number;
 }
 
-/** Inputs required to evaluate opt-in idle compaction for one completed turn. */
+/** Inputs required to evaluate idle compaction for one completed turn. */
 export interface AutoCompactDecisionInput {
   readonly threshold: number;
   readonly usedTokens: number | null;

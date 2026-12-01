@@ -26,7 +26,7 @@ function createInitialThreadState(): ThreadAutoCompactState {
 
 /**
  * Reconciles tracked user-prompt watermarks against persisted events so new
- * human prompts re-arm opt-in idle compaction cleanly.
+ * human prompts re-arm idle compaction cleanly.
  */
 export function syncStateWithActivity(
   state: ThreadAutoCompactState,

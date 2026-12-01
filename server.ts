@@ -1,9 +1,9 @@
 /**
- * Registers Google Antigravity (`agy`) as a first-class BB agent harness,
- * attaches its manual-only `provider-usage.v1` quota source, and wires opt-in
- * idle-only auto-compaction so threads, pickers, `/compact`, native skills,
- * and usage surfaces behave cleanly without background polling or synthetic
- * mid-turn continuation loops.
+ * Registers Google Antigravity (`agy`) as a strict Gemini-only BB agent
+ * harness, attaches its manual-only `provider-usage.v1` quota source, and wires
+ * idle-only 250K auto-compaction so threads, pickers, `/compact`, native
+ * skills, and usage surfaces behave cleanly without background polling or
+ * synthetic mid-turn continuation loops.
  */
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -16,6 +16,7 @@ import {
   AGY_INSTALL_URL,
   AGY_LOGIN_COMMAND,
   DECLARED_PLUGIN_ICON_NAME,
+  DEFAULT_GEMINI_MODEL_ID,
   NATIVE_SKILL_ROOTS,
   PERMISSION_MODES,
   PROVIDER_DISPLAY_NAME,
@@ -63,6 +64,7 @@ export default function plugin(bb: BbPluginApi) {
     experimental_visibility: "installed",
     experimental_bridgeOptions: {
       acpDialect: ACP_DIALECT_ID,
+      reasoningProbePriorityModelIds: [DEFAULT_GEMINI_MODEL_ID],
       acpLaunchSpec: {
         displayName: PROVIDER_DISPLAY_NAME,
         command: AGY_COMMAND,

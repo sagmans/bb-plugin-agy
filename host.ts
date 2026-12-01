@@ -1,7 +1,8 @@
 /**
- * Exposes BB's ACP provider bridge and registers the Antigravity dialect plus
- * a private host RPC for manual-only quota reads so `system/usage-limits`
- * callers cannot bypass `UsageSource`'s manual refresh and cooldown gates.
+ * Wraps BB's ACP provider bridge with strict Gemini-only model enforcement,
+ * registers the Antigravity dialect (`gemini-4-neon` `xhigh` default and
+ * non-spawning health checks), and exposes a private host RPC for manual-only
+ * quota reads so `system/usage-limits` callers cannot bypass `UsageSource`.
  */
 
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";

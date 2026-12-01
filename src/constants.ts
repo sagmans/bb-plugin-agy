@@ -212,7 +212,7 @@ export const AUTO_COMPACT_TOKEN_THRESHOLD_SETTING_KEY =
 export const AUTO_COMPACT_ENABLED_DEFAULT = true as const;
 
 /**
- * Default token cap enforced on idle Antigravity threads when opt-in
+ * Default token cap enforced on idle Antigravity threads when idle
  * auto-compaction is enabled, staying below `agy`'s 512K backend ceiling.
  */
 export const AUTO_COMPACT_TOKEN_THRESHOLD_DEFAULT = 250_000 as const;

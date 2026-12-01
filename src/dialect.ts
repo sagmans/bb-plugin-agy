@@ -1,8 +1,8 @@
 /**
  * Contributes Antigravity-specific ACP dialect hooks (binary-presence health
- * checks and third-party model compliance warnings) alongside a private cached
- * host quota reader so BB core's generic `system/usage-limits` endpoint never
- * spawns `agy -p /usage`.
+ * checks, `gemini-4-neon` `xhigh` default reasoning, and defense-in-depth
+ * non-Gemini compliance warnings) alongside a private cached host quota reader
+ * so BB core's generic `system/usage-limits` endpoint never spawns `agy -p /usage`.
  */
 
 import {

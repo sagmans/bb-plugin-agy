@@ -1,6 +1,6 @@
 /**
  * Bounds read-only idle reconciliation so a transient RPC failure does not
- * skip an opt-in idle compaction, while short-circuiting immediately when
+ * skip an idle compaction, while short-circuiting immediately when
  * auto-compaction is disabled or usage is below threshold.
  */
 

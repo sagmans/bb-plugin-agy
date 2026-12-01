@@ -1,6 +1,6 @@
 /**
  * Parses and merges non-delta thread event windows into deterministic turn and
- * compaction boundary summaries so opt-in idle compaction decisions stay pure
+ * compaction boundary summaries so idle compaction decisions stay pure
  * and never re-compact after manual `/compact`, context clears, or user stops.
  */
 
