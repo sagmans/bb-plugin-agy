@@ -36,11 +36,13 @@ Include reproduction steps, affected commit SHA or version tag, and impact.
   cooldown and the `manualUsageRefreshEnabled` toggle. Idle-only
   auto-compaction runs between turns (default `250000` tokens) and never steers
   active turns or sends synthetic continuation prompts.
-- **Strict Gemini-only host bridge:** `createGeminiOnlyProviderBridge` strips
-  non-Gemini models (`claude-*`, `gpt-*`, etc.) from `model/list` responses and
-  hard-rejects non-Gemini `thread/*` and `turn/*` requests (`-32602`) before
-  they reach `agy acp`, matching Google's ACP client allowlist. `presentModel`
-  also retains a compliance warning as defense in depth.
+- **Strict Gemini-only host bridge:** `createGeminiOnlyProviderBridge` runs
+  Gemini-only `model/list` discovery directly over `agy acp` (dropping
+  `claude-*`, `gpt-*`, and other non-Gemini models before any
+  `session/set_config_option` call) and hard-rejects non-Gemini `thread/*` and
+  `turn/*` requests (`-32602`) before they reach `agy acp`, matching Google's
+  ACP client allowlist. `presentModel` also retains a compliance warning as
+  defense in depth.
 - **Sanitized diagnostics:** Host subprocess failures log only structured
   operational metadata (`failureKind`, `exitCode`, `signal`, `elapsedMs`, and
   system error codes). Child `stderr` is never logged because CLI auth prompts

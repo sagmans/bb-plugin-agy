@@ -20,7 +20,7 @@ bb loads three bundles from `package.json` → `bb`:
 | `src/constants.ts` | shared | IDs, CLI args, cache/cooldown/timeout budgets, customization roots, setting keys |
 | `src/settings.ts` | bb server | Single `bb.settings.define` registration for manual refresh and idle compaction |
 | `src/icon-spec.ts`, `icons/*.svg` | web UI / static | Shared `16x16` icon geometry and palette (checked for parity in smoke) |
-| `src/provider-bridge.ts` | host daemon | Gemini-only `model/list` filter and fail-closed `thread/*`/`turn/*` guard |
+| `src/provider-bridge.ts`, `src/gemini-policy.ts`, `src/model-list*.ts`, `src/acp-discovery-client.ts`, `src/process-stop.ts` | host daemon | Direct Gemini-only `model/list` ACP discovery (zero non-Gemini config probes), Gemini allowlist policy, neutral process teardown, and fail-closed `thread/*`/`turn/*` guard |
 | `src/dialect.ts` | host daemon | Non-spawning `readAccount`/bridge `readUsage`, `gemini-4-neon` `xhigh` default, private host usage reader |
 | `src/usage.ts`, `src/usage-exec.ts` | host daemon | Portable streaming `agy -p /usage`, early OAuth stop, `AgyUsageFailureKind`, bucket normalization |
 | `src/usage-source.ts`, `src/usage-rpc-contract.ts` | bb server | `provider-usage.v1` + private host RPC schemas, label mapping, manual-only refresh gate, 5-min cooldown |
@@ -43,11 +43,12 @@ of each file.
   spawns only `agy acp` and explicit manual `agy -p /usage --output-format json`
   via `experimental_spawnPortableProcess`. Never read, store, or log tokens,
   account emails, or child `stderr` OAuth URLs.
-- **Strict Gemini-only bridge:** `src/provider-bridge.ts` strips non-Gemini
-  models from `model/list` and rejects non-Gemini `thread/*` and `turn/*`
-  requests (`-32602`) before reaching `agy acp`. Keep `presentModel` promoting
-  `xhigh` on `gemini-4-neon` when supported and warning on non-Gemini IDs as
-  defense in depth.
+- **Strict Gemini-only bridge:** `src/provider-bridge.ts` handles `model/list`
+  directly via `src/model-list.ts` so non-Gemini models are dropped before any
+  `session/set_config_option` probe, and rejects non-Gemini `thread/*` and
+  `turn/*` requests (`-32602`) before reaching `agy acp`. Keep `presentModel`
+  promoting `xhigh` on `gemini-4-neon` when supported and warning on non-Gemini
+  IDs as defense in depth.
 - **Zero background polling or synthetic continuations:** `UsageSource.collect`
   with `refresh: false` and `dialect.maintenance.readAccount()` must never spawn
   `agy -p /usage`. Manual refresh enforces `MANUAL_USAGE_COOLDOWN_MS` (5 min)

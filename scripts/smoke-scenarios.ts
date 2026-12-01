@@ -160,7 +160,7 @@ export async function runComponentSmokeScenarios(
 ): Promise<void> {
   await runRpcAndDialectSmokeScenarios(expect);
   runPresentModelScenario(expect);
-  runProviderBridgeSmokeScenarios(expect);
+  await runProviderBridgeSmokeScenarios(expect);
   await runAutoCompactSmokeScenarios(expect);
   await runManifestAndSvgParity(expect);
 }

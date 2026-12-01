@@ -8,10 +8,7 @@ import type { ChildProcess } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import {
-  experimental_killPortableProcess,
-  experimental_spawnPortableProcess,
-} from "@get-bb/plugin-sdk/provider-bridge";
+import { experimental_spawnPortableProcess } from "@get-bb/plugin-sdk/provider-bridge";
 import {
   AGY_AUTH_REQUIRED_MARKER,
   AGY_USAGE_ARGS,
@@ -21,15 +18,11 @@ import {
   USAGE_TIMEOUT_MS,
   USER_RELATIVE_BIN_DIRS,
 } from "./constants.ts";
+import { stopPortableChild } from "./process-stop.ts";
 
 const SUCCESS_EXIT_CODE = 0 as const;
 const ZERO_BYTES = 0 as const;
-const KILL_SETTLE_ESCALATION_STEPS = 2 as const;
-const USAGE_KILL_FORCE_GIVE_UP_MS =
-  USAGE_KILL_SETTLE_TIMEOUT_MS * KILL_SETTLE_ESCALATION_STEPS;
 const AUTH_MARKER_OVERLAP = AGY_AUTH_REQUIRED_MARKER.length - 1;
-const TERMINATION_SIGNAL: NodeJS.Signals = "SIGTERM";
-const FORCE_KILL_SIGNAL: NodeJS.Signals = "SIGKILL";
 const PATH_ENV_NAME = "PATH" as const;
 const UTF8_ENCODING = "utf8" as const;
 const ENOENT_ERROR_CODE = "ENOENT" as const;
@@ -185,25 +178,6 @@ function createSpawnFailureError(
   const kind: AgyUsageFailureKind =
     code === ENOENT_ERROR_CODE ? "not-installed" : "exit";
   return createSubprocessError(budget, kind, null, null, error);
-}
-
-/**
- * Escalates from polite `SIGTERM` to `SIGKILL` and finally settles if inherited
- * descendant pipes stay open, ensuring wedged children cannot block probes.
- */
-function stopPortableChild(
-  child: ChildProcess,
-  onForcedGiveUp: () => void,
-): () => void {
-  experimental_killPortableProcess(child, TERMINATION_SIGNAL);
-  const escalateTimer = setTimeout(() => {
-    experimental_killPortableProcess(child, FORCE_KILL_SIGNAL);
-  }, USAGE_KILL_SETTLE_TIMEOUT_MS);
-  const giveUpTimer = setTimeout(onForcedGiveUp, USAGE_KILL_FORCE_GIVE_UP_MS);
-  return () => {
-    clearTimeout(escalateTimer);
-    clearTimeout(giveUpTimer);
-  };
 }
 
 /** Joins retained byte chunks once at settlement to avoid repeated buffer copies. */
@@ -365,16 +339,20 @@ export function runAgyUsage(
 
     const stopChild = () => {
       detachStreams?.();
-      clearStopTimers ??= stopPortableChild(child, () => {
-        settle(
-          evaluateExitOutcome(
-            budget,
-            tracker,
-            child.exitCode,
-            child.signalCode,
-          ),
-        );
-      });
+      clearStopTimers ??= stopPortableChild(
+        child,
+        USAGE_KILL_SETTLE_TIMEOUT_MS,
+        () => {
+          settle(
+            evaluateExitOutcome(
+              budget,
+              tracker,
+              child.exitCode,
+              child.signalCode,
+            ),
+          );
+        },
+      );
     };
 
     const timeoutTimer = setTimeout(() => {

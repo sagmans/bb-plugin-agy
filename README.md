@@ -33,10 +33,11 @@ side.
 - **Strict Gemini-only enforcement:** Google's ACP documentation
   (<https://antigravity.google/docs/ide/extensions/acp>) restricts third-party
   models (`claude-*`, `gpt-*`) to JetBrains, Android Studio, Zed, and Xcode.
-  This plugin strips non-Gemini models from `model/list` and rejects non-Gemini
-  `thread/*` and `turn/*` requests at the host bridge before they reach
-  `agy acp`. When supported, `gemini-4-neon` defaults to `xhigh` reasoning
-  effort.
+  This plugin discovers only Gemini models during `model/list` (filtering out
+  non-Gemini entries before any `session/set_config_option` thinking-level
+  probe) and rejects non-Gemini `thread/*` and `turn/*` requests at the host
+  bridge before they reach `agy acp`. When supported, `gemini-4-neon` defaults
+  to `xhigh` reasoning effort.
 - **No background polling:** Passive UI loads and provider health checks never
   spawn `agy -p /usage`. Quota is fetched only when you click **Refresh**, with
   a 5-minute cooldown after a successful read.
@@ -81,12 +82,15 @@ bb plugin build . && bb plugin reload agy
   invalidation, bounded LRU watermarks, and zero synthetic `threads.send` calls.
 - **`app.tsx`, `src/icon-spec.ts`, `icons/*.svg`**: Mounts the SVG icon on
   `app.slots.experimental_providerIcon` and `app.experimental_icons`.
-- **`host.ts`, `src/provider-bridge.ts`, `src/dialect.ts`**: Wraps BB's ACP
-  provider bridge to enforce Gemini-only models (`model/list` filtering plus
-  fail-closed `thread/*`/`turn/*` rejection), promotes `xhigh` default effort
-  on `gemini-4-neon`, keeps `readAccount` non-spawning, and exposes a private
-  host RPC for manual quota reads so generic `system/usage-limits` callers
-  cannot bypass `UsageSource`.
+- **`host.ts`, `src/provider-bridge.ts`, `src/gemini-policy.ts`,
+  `src/model-list*.ts`, `src/acp-discovery-client.ts`, `src/process-stop.ts`,
+  `src/dialect.ts`**: Wraps BB's ACP provider
+  bridge to enforce Gemini-only models (direct Gemini-only `model/list` ACP
+  discovery with zero non-Gemini config probes plus fail-closed
+  `thread/*`/`turn/*` rejection), promotes `xhigh` default effort on
+  `gemini-4-neon`, keeps `readAccount` non-spawning, and exposes a private host
+  RPC for manual quota reads so generic `system/usage-limits` callers cannot
+  bypass `UsageSource`.
 - **`src/usage.ts`, `src/usage-exec.ts`**: Spawns
   `agy -p /usage --output-format json` on explicit manual refresh with GUI
   `PATH` fallbacks, immediate stop on signed-out OAuth output, and typed

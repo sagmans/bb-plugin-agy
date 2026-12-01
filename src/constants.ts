@@ -274,8 +274,40 @@ export const MODEL_LIST_RPC_METHOD = "model/list" as const;
 /** Session option key checked alongside `options.model` when blocking third-party models. */
 export const MODEL_OPTION_KEY = "model" as const;
 
-/** Caps tracked in-flight `model/list` request ids so malformed or stalled calls never leak memory. */
-export const MAX_PENDING_MODEL_LIST_IDS = 256 as const;
+/** Overall deadline for spawning `agy acp` and completing initial session discovery. */
+export const MODEL_LIST_TIMEOUT_MS = 30_000 as const;
+
+/** Budget for probing Gemini models' thinking levels via `session/set_config_option`. */
+export const MODEL_LIST_REASONING_TIMEOUT_MS = 5_000 as const;
+
+/** Cache TTL for full `model/list` results when `selectedModel` is omitted. */
+export const MODEL_LIST_CACHE_TTL_MS = 60_000 as const;
+
+/** Upper bound on a single JSON-RPC stdout frame read from `agy acp` during discovery. */
+export const MODEL_LIST_MAX_LINE_BYTES = 1_048_576 as const;
+
+/** Matches BB SDK's `availableModelSchema` cap on attached `sessionOptions`. */
+export const MODEL_LIST_MAX_SESSION_OPTIONS = 64 as const;
+
+/** Matches BB SDK's cap (`1e3`) on values per selectable session option. */
+export const MODEL_LIST_MAX_OPTION_VALUES = 1_000 as const;
+
+/** Polite SIGTERM grace window before escalating an active ACP discovery child to SIGKILL. */
+export const MODEL_LIST_KILL_SETTLE_TIMEOUT_MS = 1_000 as const;
+
+/** ACP wire protocol version negotiated during `agy acp` model discovery. */
+export const ACP_CLIENT_PROTOCOL_VERSION = 1 as const;
+
+/** Honest ACP client identity matching BB's core bridge without spoofing allowlisted IDEs. */
+export const ACP_CLIENT_INFO = { name: "bb", version: "1.0.0" } as const;
+
+/** Actionable sign-in recovery message emitted when `agy acp` reports unauthenticated discovery. */
+export const AGY_AUTH_REQUIRED_DISCOVERY_MESSAGE =
+  `${AGY_AUTH_REQUIRED_MARKER}. Run \`${AGY_LOGIN_COMMAND}\` on the machine to sign in.` as const;
+
+/** User-facing message returned when `agy` cannot be resolved during host discovery or health checks. */
+export const AGY_NOT_INSTALLED_MESSAGE =
+  "Antigravity CLI (`agy`) is not installed on this machine." as const;
 
 /** Static error returned when a caller requests a blocked third-party model on Antigravity. */
 export const BLOCKED_NON_GEMINI_MODEL_MESSAGE =

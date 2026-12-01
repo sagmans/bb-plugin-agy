@@ -17,18 +17,16 @@ import {
   AGY_COMMAND,
   AGY_INSTALLER_URL,
   AGY_LOGIN_COMMAND,
+  AGY_NOT_INSTALLED_MESSAGE,
   BRIDGE_USAGE_CACHE_TTL_MS,
   DEFAULT_GEMINI_MODEL_ID,
   LOG_PREFIX,
   PREFERRED_NEON_REASONING_EFFORT,
   THIRD_PARTY_MODEL_WARNING,
 } from "./constants.ts";
-import { isAllowedGeminiModelId } from "./provider-bridge.ts";
+import { isAllowedGeminiModelId } from "./gemini-policy.ts";
 import { GENERIC_USAGE_FAILURE_MESSAGE, readAgyUsage } from "./usage.ts";
 import type { HostUsagePayload } from "./usage-rpc-contract.ts";
-
-const NOT_INSTALLED_MESSAGE =
-  "Antigravity CLI (`agy`) is not installed on this machine." as const;
 
 /**
  * Raised when `readAccount` cannot locate the `agy` executable so BB's
@@ -218,7 +216,7 @@ export function createAntigravityDialect(
       readAccount: async () => {
         const resolved = await resolveCommand(AGY_COMMAND);
         if (resolved === null) {
-          throw new AgyAccountProbeError(NOT_INSTALLED_MESSAGE);
+          throw new AgyAccountProbeError(AGY_NOT_INSTALLED_MESSAGE);
         }
         return { email: null };
       },
