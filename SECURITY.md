@@ -26,18 +26,21 @@ Include reproduction steps, affected commit SHA or version tag, and impact.
 
 - **Zero credential handling:** OAuth tokens, refresh tokens, account emails,
   and browser sign-in URLs stay inside the `agy` CLI credential store. This
-  plugin invokes only unmodified `agy acp` for interactive sessions and
-  `agy -p /usage --output-format json` on explicit manual quota refreshes.
+  plugin invokes only unmodified `agy acp` and explicit manual
+  `agy -p /usage --output-format json` — never extracting OAuth tokens or
+  acting as a raw model proxy.
 - **No background polling or synthetic turn loops:** Passive usage reads
   (`refresh: false`), `readAccount` health checks, and generic
   `system/usage-limits` calls never spawn `agy -p /usage`. Explicit manual
   refreshes invoke the plugin's private host RPC only after enforcing a 5-minute
-  cooldown and the `manualUsageRefreshEnabled` toggle. Auto-compaction defaults
-  to off and never steers active turns or sends synthetic continuation prompts.
-- **Third-party model compliance warnings:** `presentModel` preserves Gemini
-  models as-is and attaches a compliance notice to non-Gemini models because
-  Google ACP docs restrict third-party models to JetBrains, Android Studio, Zed,
-  and Xcode.
+  cooldown and the `manualUsageRefreshEnabled` toggle. Idle-only
+  auto-compaction runs between turns (default `250000` tokens) and never steers
+  active turns or sends synthetic continuation prompts.
+- **Strict Gemini-only host bridge:** `createGeminiOnlyProviderBridge` strips
+  non-Gemini models (`claude-*`, `gpt-*`, etc.) from `model/list` responses and
+  hard-rejects non-Gemini `thread/*` and `turn/*` requests (`-32602`) before
+  they reach `agy acp`, matching Google's ACP client allowlist. `presentModel`
+  also retains a compliance warning as defense in depth.
 - **Sanitized diagnostics:** Host subprocess failures log only structured
   operational metadata (`failureKind`, `exitCode`, `signal`, `elapsedMs`, and
   system error codes). Child `stderr` is never logged because CLI auth prompts

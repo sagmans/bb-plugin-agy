@@ -208,8 +208,8 @@ export const AUTO_COMPACT_ENABLED_SETTING_KEY = "autoCompactEnabled" as const;
 export const AUTO_COMPACT_TOKEN_THRESHOLD_SETTING_KEY =
   "autoCompactTokenThreshold" as const;
 
-/** Keeps automatic compaction opt-in so default threads send zero automated requests. */
-export const AUTO_COMPACT_ENABLED_DEFAULT = false as const;
+/** Enables idle-only between-turn compaction at 250K by default without mid-turn loops. */
+export const AUTO_COMPACT_ENABLED_DEFAULT = true as const;
 
 /**
  * Default token cap enforced on idle Antigravity threads when opt-in
@@ -262,9 +262,28 @@ export const AUTO_COMPACT_TEXT_BLOCK_TYPE = "text" as const;
 /** Identifies first-party Gemini models allowed across general ACP clients. */
 export const GEMINI_MODEL_ID_PREFIX = "gemini-" as const;
 
+/** Preferred Gemini default model promoted when normalizing catalog defaults and reasoning effort. */
+export const DEFAULT_GEMINI_MODEL_ID = "gemini-4-neon" as const;
+
+/** Default thinking level preferred for `gemini-4-neon` when supported by the model catalog. */
+export const PREFERRED_NEON_REASONING_EFFORT = "xhigh" as const;
+
+/** Provider bridge RPC method name for model catalog discovery. */
+export const MODEL_LIST_RPC_METHOD = "model/list" as const;
+
+/** Session option key checked alongside `options.model` when blocking third-party models. */
+export const MODEL_OPTION_KEY = "model" as const;
+
+/** Caps tracked in-flight `model/list` request ids so malformed or stalled calls never leak memory. */
+export const MAX_PENDING_MODEL_LIST_IDS = 256 as const;
+
+/** Static error returned when a caller requests a blocked third-party model on Antigravity. */
+export const BLOCKED_NON_GEMINI_MODEL_MESSAGE =
+  "Non-Gemini models are disabled for Antigravity in bb. Choose a Gemini model (for example, gemini-4-neon)." as const;
+
 /**
- * Surfaces Google's ACP third-party model restriction directly in model pickers
- * because `AcpDialect.presentModel` transforms entries rather than hiding them.
+ * Defense-in-depth warning attached if `presentModel` ever sees a non-Gemini
+ * model outside the strict Gemini-only bridge wrapper.
  */
 export const THIRD_PARTY_MODEL_WARNING =
   "Compliance notice: Google Antigravity ACP docs restrict third-party models to JetBrains, Android Studio, Zed, and Xcode. Prefer Gemini models in bb." as const;

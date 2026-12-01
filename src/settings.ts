@@ -23,7 +23,7 @@ const MANUAL_USAGE_SETTING_DESCRIPTION =
   "Allow explicit Refresh actions in Provider usage to run `agy -p /usage` (5-minute cooldown after a successful read). Background polling is always disabled." as const;
 const ENABLED_SETTING_LABEL = "Auto-compact idle threads" as const;
 const ENABLED_SETTING_DESCRIPTION =
-  "Opt-in: compact idle Antigravity threads between turns once context usage reaches the token threshold. Never steers active turns or sends synthetic continuation prompts; manual /compact stays available." as const;
+  "Compact idle Antigravity threads between turns once context usage reaches the token threshold. Never steers active turns or sends synthetic continuation prompts; manual /compact stays available." as const;
 const THRESHOLD_SETTING_LABEL = "Auto-compact token threshold" as const;
 const THRESHOLD_SETTING_DESCRIPTION =
   `Token ceiling (${AUTO_COMPACT_TOKEN_THRESHOLD_MIN.toLocaleString(AUTO_COMPACT_TOKEN_LOCALE)} to ` +

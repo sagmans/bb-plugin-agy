@@ -18,10 +18,12 @@ import {
   AGY_INSTALLER_URL,
   AGY_LOGIN_COMMAND,
   BRIDGE_USAGE_CACHE_TTL_MS,
-  GEMINI_MODEL_ID_PREFIX,
+  DEFAULT_GEMINI_MODEL_ID,
   LOG_PREFIX,
+  PREFERRED_NEON_REASONING_EFFORT,
   THIRD_PARTY_MODEL_WARNING,
 } from "./constants.ts";
+import { isAllowedGeminiModelId } from "./provider-bridge.ts";
 import { GENERIC_USAGE_FAILURE_MESSAGE, readAgyUsage } from "./usage.ts";
 import type { HostUsagePayload } from "./usage-rpc-contract.ts";
 
@@ -70,16 +72,22 @@ async function defaultResolveCommand(command: string): Promise<string | null> {
 }
 
 /**
- * Appends a compliance warning to non-Gemini third-party models because Google
- * ACP documentation restricts them to JetBrains, Android Studio, Zed, and Xcode.
+ * Prefers Extra High (`xhigh`) reasoning effort by default on `gemini-4-neon`
+ * when supported, and appends a defense-in-depth compliance notice if a
+ * non-Gemini model ever reaches `presentModel` outside the Gemini-only bridge.
  */
 function presentAntigravityModel(model: AvailableModel): AvailableModel {
-  const normalizedId = model.id.trim().toLowerCase();
-  const normalizedModel = model.model.trim().toLowerCase();
-  if (
-    normalizedId.startsWith(GEMINI_MODEL_ID_PREFIX) &&
-    normalizedModel.startsWith(GEMINI_MODEL_ID_PREFIX)
-  ) {
+  if (isAllowedGeminiModelId(model.id) && isAllowedGeminiModelId(model.model)) {
+    const isNeon = model.id.trim().toLowerCase() === DEFAULT_GEMINI_MODEL_ID;
+    const supportsPreferredEffort = model.supportedReasoningEfforts.some(
+      (effort) => effort.reasoningEffort === PREFERRED_NEON_REASONING_EFFORT,
+    );
+    if (isNeon && supportsPreferredEffort) {
+      return {
+        ...model,
+        defaultReasoningEffort: PREFERRED_NEON_REASONING_EFFORT,
+      };
+    }
     return model;
   }
   const existing = model.description.trim();

@@ -10,6 +10,7 @@ import { z } from "zod";
 import {
   DECLARED_PLUGIN_ICON_NAME,
   ICON_NAME,
+  PREFERRED_NEON_REASONING_EFFORT,
   PROVIDER_ID,
 } from "../src/constants.ts";
 import { antigravityDialect } from "../src/dialect.ts";
@@ -21,6 +22,7 @@ import {
   COMMUNITY_ICON_VIEWBOX,
 } from "../src/icon-spec.ts";
 import { runAutoCompactSmokeScenarios } from "./smoke-auto-compact.ts";
+import { runProviderBridgeSmokeScenarios } from "./smoke-provider-bridge.ts";
 import {
   type ExpectFn,
   runRpcAndDialectSmokeScenarios,
@@ -89,35 +91,53 @@ async function runManifestAndSvgParity(expect: ExpectFn): Promise<void> {
 }
 
 /** Builds a minimal valid `AvailableModel` fixture for `presentModel` smoke checks. */
-function makeAvailableModel(id: string, description: string): AvailableModel {
+function makeAvailableModel(
+  id: string,
+  description: string,
+  supportedEfforts: readonly ("low" | "medium" | "high" | "xhigh")[] = [],
+): AvailableModel {
   return {
     id,
     model: id,
     displayName: id,
     description,
     isDefault: false,
-    defaultReasoningEffort: "medium",
+    defaultReasoningEffort: "high",
     reasoningDiscovery: "known",
-    supportedReasoningEfforts: [],
+    supportedReasoningEfforts: supportedEfforts.map((reasoningEffort) => ({
+      reasoningEffort,
+      label: reasoningEffort,
+      description: reasoningEffort,
+    })),
   };
 }
 
-/** Verifies `presentModel` leaves Gemini models untouched and warns on third-party models. */
+/** Verifies `presentModel` promotes `xhigh` on `gemini-4-neon` and warns on third-party models. */
 function runPresentModelScenario(expect: ExpectFn): void {
   const present = antigravityDialect.presentModel;
-  const gemini = makeAvailableModel(GEMINI_MODEL_ID, "");
+  const neon = makeAvailableModel(GEMINI_MODEL_ID, "", [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+  ]);
+  const neonNoXhigh = makeAvailableModel(GEMINI_MODEL_ID, "", ["high"]);
   const claude = makeAvailableModel(CLAUDE_MODEL_ID, "");
   const gpt = makeAvailableModel(GPT_MODEL_ID, EXISTING_MODEL_DESCRIPTION);
 
-  const presentedGemini = present?.(gemini);
+  const presentedNeon = present?.(neon);
+  const presentedNeonNoXhigh = present?.(neonNoXhigh);
   const presentedClaude = present?.(claude);
   const presentedGpt = present?.(gpt);
   const presentedGptTwice =
     presentedGpt === undefined ? undefined : present?.(presentedGpt);
 
   expect(
-    "dialect-present-model-compliance-warning",
-    presentedGemini?.description === "" &&
+    "dialect-present-model-neon-xhigh-and-warning",
+    presentedNeon?.description === "" &&
+      presentedNeon.defaultReasoningEffort ===
+        PREFERRED_NEON_REASONING_EFFORT &&
+      presentedNeonNoXhigh?.defaultReasoningEffort === "high" &&
       presentedClaude?.description.includes(RESTRICTED_CLIENTS_SNIPPET) ===
         true &&
       !presentedClaude.description.startsWith(" ") &&
@@ -126,7 +146,8 @@ function runPresentModelScenario(expect: ExpectFn): void {
       presentedGpt.description.includes(RESTRICTED_CLIENTS_SNIPPET) &&
       presentedGptTwice?.description === presentedGpt.description,
     {
-      geminiDescription: presentedGemini?.description,
+      neonDefaultEffort: presentedNeon?.defaultReasoningEffort,
+      neonFallbackEffort: presentedNeonNoXhigh?.defaultReasoningEffort,
       claudeDescription: presentedClaude?.description,
       gptDescription: presentedGpt?.description,
     },
@@ -139,6 +160,7 @@ export async function runComponentSmokeScenarios(
 ): Promise<void> {
   await runRpcAndDialectSmokeScenarios(expect);
   runPresentModelScenario(expect);
+  runProviderBridgeSmokeScenarios(expect);
   await runAutoCompactSmokeScenarios(expect);
   await runManifestAndSvgParity(expect);
 }

@@ -1,8 +1,9 @@
 # AGENTS.md
 
-A bb plugin that registers Google Antigravity (`agy` CLI) as an interactive ACP
-agent provider, with manual-only `provider-usage.v1` quota collection,
-third-party model compliance warnings, and opt-in idle-only auto-compaction.
+A bb plugin that registers Google Antigravity (`agy` CLI) as a strict
+Gemini-only ACP agent provider, with `gemini-4-neon` defaulting to `xhigh`
+reasoning effort, manual-only `provider-usage.v1` quota collection, and
+idle-only 250K auto-compaction.
 For install and usage, see [`README.md`](README.md). Marketplace overview text
 lives in [`PLUGIN_OVERVIEW.md`](PLUGIN_OVERVIEW.md); security and disclosure
 rules live in [`SECURITY.md`](SECURITY.md).
@@ -14,12 +15,13 @@ bb loads three bundles from `package.json` → `bb`:
 | Entry / Module | Runs in | Owns |
 | --- | --- | --- |
 | `server.ts` | bb server | Provider registration, startup `pluginId` check, quota RPC + idle auto-compact wiring |
-| `host.ts` | host daemon | ACP bridge registration and private manual-only usage RPC entry |
+| `host.ts` | host daemon | Strict Gemini-only ACP bridge export and private manual-only usage RPC entry |
 | `app.tsx` | bb web UI | Provider SVG icon slots (`agy`, `acp-antigravity-acp`, `agy/agy`) |
 | `src/constants.ts` | shared | IDs, CLI args, cache/cooldown/timeout budgets, customization roots, setting keys |
 | `src/settings.ts` | bb server | Single `bb.settings.define` registration for manual refresh and idle compaction |
 | `src/icon-spec.ts`, `icons/*.svg` | web UI / static | Shared `16x16` icon geometry and palette (checked for parity in smoke) |
-| `src/dialect.ts` | host daemon | Non-spawning `readAccount`/bridge `readUsage`, `presentModel` warnings, private host usage reader |
+| `src/provider-bridge.ts` | host daemon | Gemini-only `model/list` filter and fail-closed `thread/*`/`turn/*` guard |
+| `src/dialect.ts` | host daemon | Non-spawning `readAccount`/bridge `readUsage`, `gemini-4-neon` `xhigh` default, private host usage reader |
 | `src/usage.ts`, `src/usage-exec.ts` | host daemon | Portable streaming `agy -p /usage`, early OAuth stop, `AgyUsageFailureKind`, bucket normalization |
 | `src/usage-source.ts`, `src/usage-rpc-contract.ts` | bb server | `provider-usage.v1` + private host RPC schemas, label mapping, manual-only refresh gate, 5-min cooldown |
 | `src/auto-compact*.ts` | bb server | Event analysis, idle policy, bounded LRU state, bounded idle reads, SDK transport, coordinator + registration |
@@ -41,12 +43,17 @@ of each file.
   spawns only `agy acp` and explicit manual `agy -p /usage --output-format json`
   via `experimental_spawnPortableProcess`. Never read, store, or log tokens,
   account emails, or child `stderr` OAuth URLs.
+- **Strict Gemini-only bridge:** `src/provider-bridge.ts` strips non-Gemini
+  models from `model/list` and rejects non-Gemini `thread/*` and `turn/*`
+  requests (`-32602`) before reaching `agy acp`. Keep `presentModel` promoting
+  `xhigh` on `gemini-4-neon` when supported and warning on non-Gemini IDs as
+  defense in depth.
 - **Zero background polling or synthetic continuations:** `UsageSource.collect`
   with `refresh: false` and `dialect.maintenance.readAccount()` must never spawn
   `agy -p /usage`. Manual refresh enforces `MANUAL_USAGE_COOLDOWN_MS` (5 min)
   after successful reads and respects `manualUsageRefreshEnabled`. Auto-compact
-  defaults to `false`, never subscribes to `experimental_thread.events`, and
-  never calls `threads.send`.
+  defaults to `true` (`250000` tokens, idle-only between turns), never
+  subscribes to `experimental_thread.events`, and never calls `threads.send`.
 - **Fail-closed health & installers:** `readAccount` checks local executable
   resolution (`resolveCommand(AGY_COMMAND)`) and throws
   `AgyAccountProbeError("not_installed")` when missing. Keep

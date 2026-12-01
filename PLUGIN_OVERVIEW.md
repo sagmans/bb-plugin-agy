@@ -1,17 +1,18 @@
-Start and compact Google Antigravity (`agy`) threads interactively inside bb
-with native composer controls, reasoning effort selection, native skill
-typeahead, manual quota refresh, and opt-in idle compaction.
+Start and compact Google Antigravity (`agy`) Gemini threads inside bb with
+native composer controls, `xhigh` default reasoning on `gemini-4-neon`, native
+skill typeahead, manual quota refresh, and 250K idle-only auto-compaction.
 
 ## What you get
 
-- **First-class interactive ACP provider (`agy`):** Select Gemini models and
-  reasoning effort levels (`low`, `medium`, `high`, `xhigh`, `max`), or run
-  `/compact` and `bb thread compact` on long sessions. Non-Gemini third-party
-  models display a compliance notice in the picker.
-- **Opt-in idle-only auto-compaction:** Defaults to off so zero automated
-  compaction calls run unless you enable `autoCompactEnabled`. When enabled,
-  idle threads above `autoCompactTokenThreshold` (default `250000`) compact in
-  place between turns with zero synthetic continuation prompts.
+- **Gemini-only ACP provider (`agy`):** Select first-party Gemini models and
+  reasoning effort levels (`low`, `medium`, `high`, `xhigh`, `max`, defaulting
+  `gemini-4-neon` to `xhigh`), or run `/compact` and `bb thread compact` on
+  long sessions. Non-Gemini third-party models (`claude-*`, `gpt-*`) are hidden
+  from the catalog and rejected at the host bridge.
+- **Idle-only 250K auto-compaction:** Enabled by default between turns once an
+  idle thread exceeds `autoCompactTokenThreshold` (`250000`), compacting in
+  place without restarting `agy`, steering active turns, or sending synthetic
+  continuation prompts. Can be disabled via `autoCompactEnabled`.
 - **Manual-only quota windows:** Click **Refresh** in **Provider usage** or the
   sidebar card to fetch `Gemini` and `Claude/GPT` weekly and five-hour quota
   bars (`7d · …`, `5h · …`) with a 5-minute cooldown. Passive background polling
@@ -23,20 +24,22 @@ typeahead, manual quota refresh, and opt-in idle compaction.
 ## How it works
 
 Threads run through BB's ACP provider bridge over unmodified `agy acp` stdio on
-the selected machine. Health checks verify local `agy` binary presence without
-spawning remote usage checks. Explicit manual quota refreshes invoke
-`agy -p /usage --output-format json` locally on that host so credentials stay
-inside your `agy` CLI login and are never read or stored by the plugin.
+the selected machine, wrapped by a strict Gemini-only host filter. Health
+checks verify local `agy` binary presence without spawning remote usage checks.
+Explicit manual quota refreshes invoke `agy -p /usage --output-format json`
+locally on that host so credentials stay inside your `agy` CLI login and are
+never read or stored by the plugin.
 
 ## Compliance notes
 
-- Intended for interactive, human-driven threads in bb; do not drive consumer
-  `agy` logins from autonomous orchestrators or cross-agent wrappers.
-- Google's ACP documentation restricts third-party models (`claude-*`, `gpt-*`)
-  to JetBrains, Android Studio, Zed, and Xcode. Prefer Gemini models in bb.
-- Review <https://antigravity.google/terms> and
-  <https://antigravity.google/docs/ide/extensions/acp>; use Google AI Studio or
-  Vertex AI when strict third-party client isolation is required.
+- Google's updated Terms of Service (<https://antigravity.google/terms>) permit
+  wrapping the unmodified `agy` harness via ACP, calling it as a tool/subagent
+  from another harness, and running headless `agy -p`, with enforcement scoped
+  to Antigravity access. Never extract OAuth tokens outside `agy`, run raw
+  model proxies, or pool/share entitlements.
+- Google's ACP documentation (<https://antigravity.google/docs/ide/extensions/acp>)
+  restricts third-party models (`claude-*`, `gpt-*`) to JetBrains, Android
+  Studio, Zed, and Xcode; this plugin enforces Gemini-only models in bb.
 
 ## Requirements
 

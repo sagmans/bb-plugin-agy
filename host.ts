@@ -10,6 +10,7 @@ import {
   experimental_registerAcpDialect,
 } from "@get-bb/plugin-sdk/provider-bridge/acp";
 import { antigravityDialect, readHostAgyUsage } from "./src/dialect.ts";
+import { createGeminiOnlyProviderBridge } from "./src/provider-bridge.ts";
 import {
   HOST_READ_USAGE_METHOD,
   hostUsageContract,
@@ -17,7 +18,9 @@ import {
 
 experimental_registerAcpDialect(antigravityDialect);
 
-export const experimental_providerBridge = experimental_acpProviderBridge;
+export const experimental_providerBridge = createGeminiOnlyProviderBridge(
+  experimental_acpProviderBridge,
+);
 
 export default experimental_defineHostEntry({
   contract: hostUsageContract,

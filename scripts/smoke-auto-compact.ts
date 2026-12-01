@@ -331,8 +331,8 @@ async function runAutoCompactRegistrationScenarios(
   stub.dispose();
 
   expect(
-    "auto-compact-opt-in-and-zero-send",
-    schema[AUTO_COMPACT_ENABLED_SETTING_KEY]?.default === false &&
+    "auto-compact-default-on-idle-and-zero-send",
+    schema[AUTO_COMPACT_ENABLED_SETTING_KEY]?.default === true &&
       schema[MANUAL_USAGE_REFRESH_ENABLED_SETTING_KEY]?.default === true &&
       !stub.topics.includes(ACTIVE_EVENTS_TOPIC) &&
       countsWhenDisabled.sends === ZERO_COUNT &&
