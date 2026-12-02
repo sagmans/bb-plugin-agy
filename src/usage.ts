@@ -1,13 +1,13 @@
 /**
  * Normalizes Antigravity quota payloads on the target host via
- * `agy -p /usage --output-format json` so OAuth tokens remain solely inside
+ * `agy usage --json` (with a one-shot `< 1.5.22` fallback to
+ * `agy -p /usage --output-format json`) so OAuth tokens remain solely inside
  * the user's `agy` CLI keychain/store and never cross plugin boundaries.
  */
 
 import type { ProviderUsageResult } from "@get-bb/plugin-sdk/provider-bridge";
 import { z } from "zod";
 import {
-  AGY_AUTH_REQUIRED_MARKER,
   AGY_LOGIN_COMMAND,
   FIVE_HOUR_WINDOW_LABEL,
   LOG_PREFIX,
@@ -15,12 +15,12 @@ import {
   WEEKLY_WINDOW_LABEL,
   WINDOW_LABEL_SEPARATOR,
 } from "./constants.ts";
+import { type ReadAgyUsageOptions, runAgyUsage } from "./usage-exec.ts";
 import {
   AgyUsageError,
   type AgyUsageFailureKind,
-  type ReadAgyUsageOptions,
-  runAgyUsage,
-} from "./usage-exec.ts";
+  hasUsageAuthMarker,
+} from "./usage-exec-policy.ts";
 
 const SUCCESS_STATUS = "SUCCESS" as const;
 const WEEKLY_WINDOW_KEY = "weekly" as const;
@@ -122,11 +122,14 @@ function toWindows(groups: readonly UsageGroup[]) {
 }
 
 /**
- * Validates and transforms CLI stdout in isolation so smoke checks can verify
- * live, signed-out, and malformed responses deterministically.
+ * Validates and transforms CLI output in isolation so smoke checks can verify
+ * live, signed-out (stdout or stderr), and malformed responses deterministically.
  */
-export function parseAgyUsage(stdout: string): ProviderUsageResult {
-  if (stdout.includes(AGY_AUTH_REQUIRED_MARKER)) {
+export function parseAgyUsage(
+  stdout: string,
+  stderr = "",
+): ProviderUsageResult {
+  if (hasUsageAuthMarker(stdout) || hasUsageAuthMarker(stderr)) {
     return { supported: true, usage: { status: "unauthenticated" } };
   }
   let json: unknown;
@@ -180,8 +183,8 @@ export async function readAgyUsage(
   options?: ReadAgyUsageOptions,
 ): Promise<ProviderUsageResult> {
   try {
-    const { stdout } = await runAgyUsage(command, env, options);
-    return parseAgyUsage(stdout);
+    const { stdout, stderr } = await runAgyUsage(command, env, options);
+    return parseAgyUsage(stdout, stderr);
   } catch (error) {
     if (error instanceof AgyUsageError) {
       if (error.details.failureKind === "not-installed") {

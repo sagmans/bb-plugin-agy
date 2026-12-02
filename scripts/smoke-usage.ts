@@ -1,6 +1,7 @@
 /**
  * Exercises live GUI-PATH quota probing, parser edge cases, portable subprocess
- * failure kinds (`not-installed`, fast signed-out exit, timeout, external
+ * failure kinds (`not-installed`, fast signed-out exit on stdout and stderr,
+ * `agy usage --json` + one-shot `< 1.5.22` fallback, timeout, external
  * `SIGTERM`, and multi-chunk output cap), plus dialect, server `UsageSource`,
  * compaction, and SVG parity scenarios so regressions fail deterministically.
  */
@@ -14,26 +15,35 @@ import {
   TIMED_OUT_USAGE_MESSAGE,
 } from "../src/usage.ts";
 import { buildPortableCliEnv } from "../src/usage-exec.ts";
+import type { ExpectFn } from "./smoke-rpc-scenarios.ts";
 import { runComponentSmokeScenarios } from "./smoke-scenarios.ts";
+import { runUsageFallbackScenarios } from "./smoke-usage-fallback.ts";
+import {
+  AUTH_STDERR_PART_ONE,
+  AUTH_STDERR_PART_TWO,
+  FAST_SIGNED_OUT_LIMIT_MS,
+  HANG_DELAY_MS,
+  SIGNED_OUT_FIXTURE,
+  SPLIT_CHUNK_DELAY_MS,
+  SUBPROCESS_DEADLINE_MS,
+  USAGE_SIGN_IN_STDERR_FIXTURE,
+} from "./smoke-usage-fixtures.ts";
 
 const CLI_ARG_INDEX = 2 as const;
 const JSON_INDENT = 2 as const;
 const FAILURE_EXIT_CODE = 1 as const;
 const MINIMAL_GUI_PATH = "/usr/bin:/bin" as const;
 const MISSING_BINARY_NAME = "agy-missing-binary-smoke-probe" as const;
-const FAST_SIGNED_OUT_LIMIT_MS = 2_500 as const;
 const SHORT_TIMEOUT_MS = 120 as const;
-const SUBPROCESS_DEADLINE_MS = 5_000 as const;
 const SMALL_MAX_BUFFER_BYTES = 256 as const;
-const SIGNED_OUT_FIXTURE =
-  "Authentication required. Please visit the URL to log in:\n  https://example.invalid\n" as const;
 const GARBAGE_FIXTURE = "not json" as const;
+const BENIGN_STDERR_FIXTURE = "Warning: benign diagnostic notice\n" as const;
 const FAILED_STATUS_FIXTURE = JSON.stringify({
   status: "FAILURE",
   command: { data: { groups: [] } },
 });
 
-/** Mirrors the real `agy -p /usage --output-format json` shape across both model groups. */
+/** Mirrors the real `agy usage --json` and `-p /usage --output-format json` shape across both groups. */
 const SUCCESS_FIXTURE = JSON.stringify({
   status: "SUCCESS",
   command: {
@@ -89,10 +99,81 @@ const EXPECTED_SUCCESS_WINDOWS = [
   { label: "5 hours · Claude/GPT", usedPercent: 100 },
 ] as const;
 
+/** Offline parser matrix verifying signed-out markers, benign stderr, and malformed payloads. */
+const PARSER_SCENARIOS = [
+  {
+    name: "signed-out",
+    stdout: SIGNED_OUT_FIXTURE,
+    stderr: "",
+    expectedStatus: "unauthenticated",
+  },
+  {
+    name: "signed-out-stderr-auth-required",
+    stdout: "",
+    stderr: SIGNED_OUT_FIXTURE,
+    expectedStatus: "unauthenticated",
+  },
+  {
+    name: "signed-out-stderr-usage-sign-in",
+    stdout: "",
+    stderr: USAGE_SIGN_IN_STDERR_FIXTURE,
+    expectedStatus: "unauthenticated",
+  },
+  {
+    name: "garbage",
+    stdout: GARBAGE_FIXTURE,
+    stderr: "",
+    expectedStatus: "error",
+  },
+  {
+    name: "failed-status",
+    stdout: FAILED_STATUS_FIXTURE,
+    stderr: "",
+    expectedStatus: "error",
+  },
+  {
+    name: "success",
+    stdout: SUCCESS_FIXTURE,
+    stderr: "",
+    expectedStatus: "ok",
+  },
+  {
+    name: "success-with-benign-stderr",
+    stdout: SUCCESS_FIXTURE,
+    stderr: BENIGN_STDERR_FIXTURE,
+    expectedStatus: "ok",
+  },
+] as const;
+
+const STDOUT_AUTH_SCRIPT = `process.stdout.write(${JSON.stringify(SIGNED_OUT_FIXTURE)}); setTimeout(() => {}, ${HANG_DELAY_MS});`;
+const STDERR_AUTH_SCRIPT = `process.stderr.write(${JSON.stringify(AUTH_STDERR_PART_ONE)}); setTimeout(() => process.stderr.write(${JSON.stringify(AUTH_STDERR_PART_TWO)}), ${SPLIT_CHUNK_DELAY_MS}); setTimeout(() => {}, ${HANG_DELAY_MS});`;
+const SPLIT_STREAM_SCRIPT = `process.stdout.write(${JSON.stringify(AUTH_STDERR_PART_ONE)}); process.stderr.write(${JSON.stringify(AUTH_STDERR_PART_TWO)});`;
+
+/** Verifies a hanging child emitting an auth marker on stdout or stderr terminates well before timeout. */
+async function expectEarlyAuthStop(
+  name: string,
+  script: string,
+  expect: ExpectFn,
+): Promise<void> {
+  const startedAt = performance.now();
+  const result = await readAgyUsage(process.execPath, process.env, {
+    args: ["-e", script],
+    timeoutMs: SUBPROCESS_DEADLINE_MS,
+  });
+  const elapsedMs = Math.round(performance.now() - startedAt);
+  expect(
+    name,
+    result.supported &&
+      result.usage.status === "unauthenticated" &&
+      elapsedMs < FAST_SIGNED_OUT_LIMIT_MS,
+    { result, elapsedMs },
+  );
+}
+
 /** Exercises real child-process failure classifications via portable spawning. */
 async function runSubprocessScenarios(
   minimalGuiEnv: NodeJS.ProcessEnv,
-  expect: (name: string, passed: boolean, detail: unknown) => void,
+  expect: ExpectFn,
 ): Promise<void> {
   const missingResult = await readAgyUsage(MISSING_BINARY_NAME, minimalGuiEnv);
   expect(
@@ -101,25 +182,25 @@ async function runSubprocessScenarios(
     missingResult,
   );
 
-  const authStartedAt = Date.now();
-  const signedOutSubprocess = await readAgyUsage(
-    process.execPath,
-    process.env,
-    {
-      args: [
-        "-e",
-        "process.stdout.write('Authentication required. Visit https://example.invalid\\n'); setTimeout(() => {}, 30000);",
-      ],
-      timeoutMs: SUBPROCESS_DEADLINE_MS,
-    },
-  );
-  const authElapsedMs = Date.now() - authStartedAt;
-  expect(
+  await expectEarlyAuthStop(
     "subprocess-signed-out-early-exit",
-    signedOutSubprocess.supported &&
-      signedOutSubprocess.usage.status === "unauthenticated" &&
-      authElapsedMs < FAST_SIGNED_OUT_LIMIT_MS,
-    { result: signedOutSubprocess, elapsedMs: authElapsedMs },
+    STDOUT_AUTH_SCRIPT,
+    expect,
+  );
+  await expectEarlyAuthStop(
+    "subprocess-signed-out-stderr-early-exit",
+    STDERR_AUTH_SCRIPT,
+    expect,
+  );
+
+  const splitStreamResult = await readAgyUsage(process.execPath, process.env, {
+    args: ["-e", SPLIT_STREAM_SCRIPT],
+    timeoutMs: SUBPROCESS_DEADLINE_MS,
+  });
+  expect(
+    "subprocess-split-stream-no-false-auth",
+    splitStreamResult.supported && splitStreamResult.usage.status === "error",
+    splitStreamResult,
   );
 
   const timedOutResult = await readAgyUsage(process.execPath, process.env, {
@@ -150,7 +231,7 @@ async function runSubprocessScenarios(
     externalSignalResult,
   );
 
-  const oversizedStartedAt = Date.now();
+  const oversizedStartedAt = performance.now();
   const oversizedResult = await readAgyUsage(process.execPath, process.env, {
     args: [
       "-e",
@@ -159,7 +240,7 @@ async function runSubprocessScenarios(
     maxBufferBytes: SMALL_MAX_BUFFER_BYTES,
     timeoutMs: SUBPROCESS_DEADLINE_MS,
   });
-  const oversizedElapsedMs = Date.now() - oversizedStartedAt;
+  const oversizedElapsedMs = Math.round(performance.now() - oversizedStartedAt);
   expect(
     "subprocess-max-buffer",
     oversizedResult.supported &&
@@ -173,7 +254,7 @@ async function runSubprocessScenarios(
 /** Runs live GUI-PATH verification followed by deterministic offline scenarios. */
 async function main(): Promise<void> {
   const failures: string[] = [];
-  const expect = (name: string, passed: boolean, detail: unknown): void => {
+  const expect: ExpectFn = (name, passed, detail) => {
     console.log(JSON.stringify({ case: name, passed, detail }));
     if (!passed) {
       failures.push(name);
@@ -186,7 +267,7 @@ async function main(): Promise<void> {
     PATH: MINIMAL_GUI_PATH,
   };
   const [firstUserBinDir] = USER_RELATIVE_BIN_DIRS;
-  const liveStartedAt = Date.now();
+  const liveStartedAt = performance.now();
   const liveResult = await readAgyUsage(command, minimalGuiEnv);
   console.log(
     JSON.stringify(
@@ -195,7 +276,7 @@ async function main(): Promise<void> {
         resolvedPathContainsUserBin: (
           buildPortableCliEnv(minimalGuiEnv).PATH ?? ""
         ).includes(firstUserBinDir ?? ""),
-        elapsedMs: Date.now() - liveStartedAt,
+        elapsedMs: Math.round(performance.now() - liveStartedAt),
         result: liveResult,
       },
       null,
@@ -203,21 +284,8 @@ async function main(): Promise<void> {
     ),
   );
 
-  for (const { name, fixture, expectedStatus } of [
-    {
-      name: "signed-out",
-      fixture: SIGNED_OUT_FIXTURE,
-      expectedStatus: "unauthenticated",
-    },
-    { name: "garbage", fixture: GARBAGE_FIXTURE, expectedStatus: "error" },
-    {
-      name: "failed-status",
-      fixture: FAILED_STATUS_FIXTURE,
-      expectedStatus: "error",
-    },
-    { name: "success", fixture: SUCCESS_FIXTURE, expectedStatus: "ok" },
-  ] as const) {
-    const result = parseAgyUsage(fixture);
+  for (const { name, stdout, stderr, expectedStatus } of PARSER_SCENARIOS) {
+    const result = parseAgyUsage(stdout, stderr);
     const status = result.supported ? result.usage.status : "unsupported";
     expect(name, status === expectedStatus, result);
   }
@@ -237,6 +305,7 @@ async function main(): Promise<void> {
   );
 
   await runSubprocessScenarios(minimalGuiEnv, expect);
+  await runUsageFallbackScenarios(expect, SUCCESS_FIXTURE);
   await runComponentSmokeScenarios(expect);
 
   if (failures.length > 0) {

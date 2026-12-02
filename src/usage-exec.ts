@@ -1,16 +1,16 @@
 /**
- * Executes `agy -p /usage --output-format json` through BB's portable process
- * spawner with explicit timeout, output-buffer ceiling, and immediate signed-out
- * OAuth stream termination so probes never hang or misclassify external signals.
+ * Executes `agy usage --json` (falling back once to `agy -p /usage
+ * --output-format json` on older `agy < 1.5.22` CLIs) through BB's portable
+ * process spawner with a shared monotonic timeout budget, output-buffer
+ * ceiling, and immediate dual-stream signed-out termination.
  */
 
 import type { ChildProcess } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
-import { StringDecoder } from "node:string_decoder";
 import { experimental_spawnPortableProcess } from "@get-bb/plugin-sdk/provider-bridge";
 import {
-  AGY_AUTH_REQUIRED_MARKER,
+  AGY_LEGACY_USAGE_ARGS,
   AGY_USAGE_ARGS,
   SYSTEM_BIN_DIRS,
   USAGE_KILL_SETTLE_TIMEOUT_MS,
@@ -19,82 +19,24 @@ import {
   USER_RELATIVE_BIN_DIRS,
 } from "./constants.ts";
 import { stopPortableChild } from "./process-stop.ts";
+import {
+  type AgyRunResult,
+  createSubprocessError,
+  type SingleProbeOutcome,
+  type SubprocessBudget,
+  UsageProbeSession,
+} from "./usage-exec-policy.ts";
 
-const SUCCESS_EXIT_CODE = 0 as const;
-const ZERO_BYTES = 0 as const;
-const AUTH_MARKER_OVERLAP = AGY_AUTH_REQUIRED_MARKER.length - 1;
+const ZERO_MS = 0 as const;
 const PATH_ENV_NAME = "PATH" as const;
-const UTF8_ENCODING = "utf8" as const;
-const ENOENT_ERROR_CODE = "ENOENT" as const;
 const WIN32_PLATFORM = "win32" as const;
 const PORTABLE_STDIO = ["ignore", "pipe", "pipe"] as const;
-const USAGE_OPERATION = "agy.usage.exec" as const;
-
-/**
- * Distinguishes missing binaries, plugin-enforced timeouts, output overflows,
- * external signals, and non-zero exits without ambiguous boolean combinations.
- */
-export type AgyUsageFailureKind =
-  | "not-installed"
-  | "timeout"
-  | "max-buffer"
-  | "signal"
-  | "exit";
-
-/** Subprocess facts kept for a one-pass diagnosis of a failed usage read. */
-export interface AgyUsageErrorDetails {
-  readonly operation: string;
-  readonly command: string;
-  readonly failureKind: AgyUsageFailureKind;
-  readonly exitCode: number | null;
-  readonly signal: NodeJS.Signals | null;
-  readonly elapsedMs: number;
-}
 
 /** Optional overrides so smoke scenarios can exercise subprocess budgets fast. */
 export interface ReadAgyUsageOptions {
   readonly args?: readonly string[];
   readonly timeoutMs?: number;
   readonly maxBufferBytes?: number;
-}
-
-/** Collected UTF-8 output streams from a completed or early-stopped probe. */
-export interface AgyRunResult {
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-/**
- * Preserves structured subprocess diagnostics and root `cause` when the CLI
- * fails or times out so host daemon logs enable single-pass investigation.
- */
-export class AgyUsageError extends Error {
-  readonly details: AgyUsageErrorDetails;
-
-  constructor(
-    message: string,
-    details: AgyUsageErrorDetails,
-    options?: { cause?: unknown },
-  ) {
-    super(message, options);
-    this.name = "AgyUsageError";
-    this.details = details;
-  }
-}
-
-interface SubprocessBudget {
-  readonly command: string;
-  readonly startedAt: number;
-  readonly timeoutMs: number;
-  readonly maxBufferBytes: number;
-}
-
-interface SubprocessTracker {
-  failureReason: "timeout" | "max-buffer" | null;
-  detectedAuthPrompt: boolean;
-  totalBytes: number;
-  readonly stdoutChunks: Buffer[];
-  readonly stderrChunks: Buffer[];
 }
 
 /**
@@ -127,117 +69,21 @@ export function buildPortableCliEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   };
 }
 
-/** Avoids embedding raw child stderr in Error messages so OAuth URLs never leak. */
-function failureLogMessage(
-  failureKind: AgyUsageFailureKind,
-  budget: SubprocessBudget,
-): string {
-  switch (failureKind) {
-    case "not-installed":
-      return "agy executable was not found";
-    case "timeout":
-      return `agy usage timed out after ${budget.timeoutMs} ms`;
-    case "max-buffer":
-      return `agy usage output exceeded ${budget.maxBufferBytes} bytes`;
-    case "signal":
-      return "agy usage was terminated by a signal";
-    case "exit":
-      return "agy usage exited with an error";
-  }
-}
-
-/** Captures elapsed duration and root cause at failure time for one-pass diagnosis. */
-function createSubprocessError(
-  budget: SubprocessBudget,
-  failureKind: AgyUsageFailureKind,
-  exitCode: number | null,
-  signal: NodeJS.Signals | null,
-  cause?: unknown,
-): AgyUsageError {
-  return new AgyUsageError(
-    failureLogMessage(failureKind, budget),
-    {
-      operation: USAGE_OPERATION,
-      command: budget.command,
-      failureKind,
-      exitCode,
-      signal,
-      elapsedMs: Date.now() - budget.startedAt,
-    },
-    cause === undefined ? undefined : { cause },
-  );
-}
-
-/** Separates missing CLI binaries (`ENOENT`) from generic execution failures at the boundary. */
-function createSpawnFailureError(
-  budget: SubprocessBudget,
-  error: unknown,
-): AgyUsageError {
-  const code =
-    error instanceof Error && "code" in error ? error.code : undefined;
-  const kind: AgyUsageFailureKind =
-    code === ENOENT_ERROR_CODE ? "not-installed" : "exit";
-  return createSubprocessError(budget, kind, null, null, error);
-}
-
-/** Joins retained byte chunks once at settlement to avoid repeated buffer copies. */
-function decodeStreams(tracker: SubprocessTracker): AgyRunResult {
-  return {
-    stdout: Buffer.concat(tracker.stdoutChunks).toString(UTF8_ENCODING),
-    stderr: Buffer.concat(tracker.stderrChunks).toString(UTF8_ENCODING),
-  };
-}
-
-/**
- * Enforces a hard total-byte cap across both streams and scans incremental
- * UTF-8 stdout tails in O(N) time so neither post-limit writes nor chunked
- * output can exhaust host-daemon memory or CPU.
- */
+/** Wires stdout/stderr stream events into `UsageProbeSession` and returns an idempotent detach hook. */
 function attachStreamTrackers(
   child: ChildProcess,
-  tracker: SubprocessTracker,
-  maxBufferBytes: number,
+  session: UsageProbeSession,
   onEarlyStop: () => void,
 ): () => void {
-  const stdoutDecoder = new StringDecoder(UTF8_ENCODING);
-  let stdoutAuthTail = "";
-
-  const recordChunk = (
-    chunk: Buffer,
-    target: Buffer[],
-    inspectAuthMarker: boolean,
-  ) => {
-    if (tracker.failureReason !== null || tracker.detectedAuthPrompt) {
-      return;
-    }
-    tracker.totalBytes += chunk.byteLength;
-    if (tracker.totalBytes > maxBufferBytes) {
-      tracker.failureReason = "max-buffer";
-      onEarlyStop();
-      return;
-    }
-    target.push(chunk);
-    if (!inspectAuthMarker) {
-      return;
-    }
-    const decoded = stdoutDecoder.write(chunk);
-    const windowText = stdoutAuthTail + decoded;
-    if (windowText.includes(AGY_AUTH_REQUIRED_MARKER)) {
-      tracker.detectedAuthPrompt = true;
-      onEarlyStop();
-      return;
-    }
-    stdoutAuthTail =
-      AUTH_MARKER_OVERLAP > ZERO_BYTES
-        ? windowText.slice(-AUTH_MARKER_OVERLAP)
-        : "";
-  };
-
   const onStdout = (chunk: Buffer) => {
-    recordChunk(chunk, tracker.stdoutChunks, true);
+    if (session.recordChunk("stdout", chunk)) {
+      onEarlyStop();
+    }
   };
   const onStderr = (chunk: Buffer) => {
-    recordChunk(chunk, tracker.stderrChunks, false);
+    if (session.recordChunk("stderr", chunk)) {
+      onEarlyStop();
+    }
   };
 
   child.stdout?.on("data", onStdout);
@@ -252,59 +98,18 @@ function attachStreamTrackers(
 }
 
 /**
- * Prioritizes verified auth prompts and plugin-enforced budgets over process
- * signals so intentional kills never masquerade as external crashes.
+ * Isolates one child process's timers, stream detachment, and portable teardown
+ * behind a typed `SingleProbeOutcome` so `runAgyUsage` can execute a one-shot
+ * legacy fallback without leaking subprocess handles or exception-driven flow.
  */
-function evaluateExitOutcome(
+function runSingleAgyUsage(
   budget: SubprocessBudget,
-  tracker: SubprocessTracker,
-  code: number | null,
-  signal: NodeJS.Signals | null,
-): AgyRunResult | AgyUsageError {
-  const output = decodeStreams(tracker);
-  if (
-    tracker.detectedAuthPrompt ||
-    output.stdout.includes(AGY_AUTH_REQUIRED_MARKER)
-  ) {
-    return output;
-  }
-  if (tracker.failureReason !== null) {
-    return createSubprocessError(budget, tracker.failureReason, code, signal);
-  }
-  if (code === SUCCESS_EXIT_CODE && signal === null) {
-    return output;
-  }
-  const kind: AgyUsageFailureKind = signal !== null ? "signal" : "exit";
-  return createSubprocessError(budget, kind, code, signal);
-}
-
-/**
- * Streams `agy -p /usage` via BB's portable process spawner so Windows `.cmd`
- * shims work, signed-out OAuth prompts stop immediately (<100 ms instead of a
- * 20 s hang), and external `SIGTERM` is never confused with our own timeout.
- */
-export function runAgyUsage(
-  command: string,
-  env: NodeJS.ProcessEnv,
-  options?: ReadAgyUsageOptions,
-): Promise<AgyRunResult> {
-  const budget: SubprocessBudget = {
-    command,
-    startedAt: Date.now(),
-    timeoutMs: options?.timeoutMs ?? USAGE_TIMEOUT_MS,
-    maxBufferBytes: options?.maxBufferBytes ?? USAGE_MAX_BUFFER_BYTES,
-  };
-  const childEnv = buildPortableCliEnv(env);
-  const args = options?.args ?? AGY_USAGE_ARGS;
-
-  return new Promise((resolve, reject) => {
-    const tracker: SubprocessTracker = {
-      failureReason: null,
-      detectedAuthPrompt: false,
-      totalBytes: ZERO_BYTES,
-      stdoutChunks: [],
-      stderrChunks: [],
-    };
+  childEnv: NodeJS.ProcessEnv,
+  args: readonly string[],
+  attemptTimeoutMs: number,
+): Promise<SingleProbeOutcome> {
+  return new Promise((resolve) => {
+    const session = new UsageProbeSession(budget);
     let settled = false;
     let clearStopTimers: (() => void) | undefined;
     let detachStreams: (() => void) | undefined;
@@ -312,17 +117,17 @@ export function runAgyUsage(
     let child: ChildProcess;
     try {
       child = experimental_spawnPortableProcess({
-        command,
+        command: budget.command,
         args: [...args],
         env: childEnv,
         stdio: [...PORTABLE_STDIO],
       });
     } catch (error) {
-      reject(createSpawnFailureError(budget, error));
+      resolve(session.failSpawn(error));
       return;
     }
 
-    const settle = (outcome: AgyRunResult | AgyUsageError) => {
+    const settle = (outcome: SingleProbeOutcome) => {
       if (settled) {
         return;
       }
@@ -330,11 +135,7 @@ export function runAgyUsage(
       clearTimeout(timeoutTimer);
       clearStopTimers?.();
       detachStreams?.();
-      if (outcome instanceof AgyUsageError) {
-        reject(outcome);
-      } else {
-        resolve(outcome);
-      }
+      resolve(outcome);
     };
 
     const stopChild = () => {
@@ -343,40 +144,79 @@ export function runAgyUsage(
         child,
         USAGE_KILL_SETTLE_TIMEOUT_MS,
         () => {
-          settle(
-            evaluateExitOutcome(
-              budget,
-              tracker,
-              child.exitCode,
-              child.signalCode,
-            ),
-          );
+          settle(session.finish(child.exitCode, child.signalCode));
         },
       );
     };
 
     const timeoutTimer = setTimeout(() => {
-      if (
-        !settled &&
-        tracker.failureReason === null &&
-        !tracker.detectedAuthPrompt
-      ) {
-        tracker.failureReason = "timeout";
+      if (!settled && session.markTimeout()) {
         stopChild();
       }
-    }, budget.timeoutMs);
+    }, attemptTimeoutMs);
 
-    detachStreams = attachStreamTrackers(
-      child,
-      tracker,
-      budget.maxBufferBytes,
-      stopChild,
-    );
+    detachStreams = attachStreamTrackers(child, session, stopChild);
     child.once("error", (error: NodeJS.ErrnoException) => {
-      settle(createSpawnFailureError(budget, error));
+      settle(session.failSpawn(error));
     });
     child.once("close", (code, signal) => {
-      settle(evaluateExitOutcome(budget, tracker, code, signal));
+      settle(session.finish(code, signal));
     });
   });
+}
+
+/**
+ * Runs `agy usage --json` via BB's portable process spawner so Windows `.cmd`
+ * shims work, signed-out CLIs report `unauthenticated` without launching an
+ * OAuth browser flow, and older `agy < 1.5.22` installations fall back once to
+ * `agy -p /usage --output-format json` within the same monotonic timeout budget.
+ */
+export async function runAgyUsage(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  options?: ReadAgyUsageOptions,
+): Promise<AgyRunResult> {
+  const startedAt = performance.now();
+  const totalTimeoutMs = options?.timeoutMs ?? USAGE_TIMEOUT_MS;
+  const maxBufferBytes = options?.maxBufferBytes ?? USAGE_MAX_BUFFER_BYTES;
+  const childEnv = buildPortableCliEnv(env);
+  const budget: SubprocessBudget = {
+    command,
+    startedAt,
+    timeoutMs: totalTimeoutMs,
+    maxBufferBytes,
+  };
+
+  const primary = await runSingleAgyUsage(
+    budget,
+    childEnv,
+    options?.args ?? AGY_USAGE_ARGS,
+    totalTimeoutMs,
+  );
+  if (primary.kind === "ok") {
+    return primary.result;
+  }
+  if (options?.args !== undefined || !primary.canFallbackToLegacy) {
+    throw primary.error;
+  }
+
+  const elapsedMs = Math.max(ZERO_MS, performance.now() - startedAt);
+  const remainingTimeoutMs = Math.min(
+    totalTimeoutMs,
+    Math.ceil(totalTimeoutMs - elapsedMs),
+  );
+  if (remainingTimeoutMs <= ZERO_MS) {
+    throw createSubprocessError(budget, "timeout", null, null, primary.error);
+  }
+
+  const legacy = await runSingleAgyUsage(
+    budget,
+    childEnv,
+    AGY_LEGACY_USAGE_ARGS,
+    remainingTimeoutMs,
+  );
+  if (legacy.kind === "ok") {
+    return legacy.result;
+  }
+  throw legacy.error;
 }

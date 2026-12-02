@@ -44,10 +44,17 @@ export const AGY_LOGIN_COMMAND = [
 ].join(" ");
 
 /**
- * Queries account quota in non-interactive print mode on explicit manual
- * refresh so checking quota never opens an agent session or consumes tokens.
+ * Queries account quota via `agy 1.5.22+`'s dedicated `usage` subcommand on
+ * explicit manual refresh so checking quota never opens an agent session,
+ * consumes tokens, or starts an interactive OAuth browser flow when signed out.
  */
-export const AGY_USAGE_ARGS: readonly string[] = [
+export const AGY_USAGE_ARGS: readonly string[] = ["usage", "--json"];
+
+/**
+ * Legacy print-mode quota invocation used strictly as a one-shot fallback when
+ * a host runs an older `agy < 1.5.22` CLI without the `usage` subcommand.
+ */
+export const AGY_LEGACY_USAGE_ARGS: readonly string[] = [
   "-p",
   "/usage",
   "--output-format",
@@ -96,10 +103,24 @@ export const MANUAL_USAGE_REFRESH_ENABLED_SETTING_KEY =
 export const MANUAL_USAGE_REFRESH_ENABLED_DEFAULT = true as const;
 
 /**
- * Detects signed-out OAuth prompts streamed to stdout so the plugin can stop
- * the child immediately instead of waiting out the full usage timeout.
+ * Detects signed-out OAuth prompts emitted by `agy acp` discovery and legacy
+ * `agy -p /usage` probes so the plugin can stop the child immediately instead
+ * of waiting out the full timeout.
  */
 export const AGY_AUTH_REQUIRED_MARKER = "Authentication required" as const;
+
+/**
+ * Detects fast signed-out failures written to stderr by `agy usage --json`
+ * (`agy 1.5.22+`), which exits without launching an interactive OAuth flow.
+ */
+export const AGY_USAGE_SIGN_IN_MARKER =
+  "Please sign in to view account usage" as const;
+
+/** All CLI markers indicating an unauthenticated `agy` quota probe across versions. */
+export const AGY_USAGE_AUTH_MARKERS: readonly string[] = [
+  AGY_AUTH_REQUIRED_MARKER,
+  AGY_USAGE_SIGN_IN_MARKER,
+];
 
 /** Directs users to vetted manual CLI setup rather than unverified remote scripts. */
 export const AGY_INSTALL_URL = "https://antigravity.google/docs" as const;
@@ -111,7 +132,7 @@ export const AGY_INSTALLER_URL =
 /** Prefixes host-daemon log lines so failures are attributable in shared logs. */
 export const LOG_PREFIX = `[${PROVIDER_ID}]`;
 
-/** Antigravity's `/usage` payload omits plan names, so no badge is synthesized. */
+/** Antigravity's usage payload omits plan names, so no badge is synthesized. */
 export const USAGE_PLAN_LABEL: string | null = null;
 
 /** Matches `bb.branding.experimental_icons` in `package.json` so manifest icons resolve. */

@@ -26,9 +26,10 @@ skill typeahead, manual quota refresh, and 250K idle-only auto-compaction.
 Threads run through BB's ACP provider bridge over unmodified `agy acp` stdio on
 the selected machine, wrapped by a strict Gemini-only host filter. Health
 checks verify local `agy` binary presence without spawning remote usage checks.
-Explicit manual quota refreshes invoke `agy -p /usage --output-format json`
-locally on that host so credentials stay inside your `agy` CLI login and are
-never read or stored by the plugin.
+Explicit manual quota refreshes invoke `agy usage --json` (falling back to
+`agy -p /usage --output-format json` on older CLIs) locally on that host so
+credentials stay inside your `agy` CLI login and are never read or stored by
+the plugin.
 
 ## Compliance notes
 

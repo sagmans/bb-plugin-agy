@@ -146,7 +146,7 @@ export const usageSourceContract = defineRpcContract({
 /**
  * Private plugin-only host RPC contract invoked strictly after `UsageSource`
  * enforces manual-refresh, settings, and cooldown gates so generic core
- * `system/usage-limits` callers can never spawn `agy -p /usage`.
+ * `system/usage-limits` callers can never spawn `agy usage`.
  */
 export const hostUsageContract = defineRpcContract({
   [HOST_READ_USAGE_METHOD]: {

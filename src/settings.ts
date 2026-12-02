@@ -20,7 +20,7 @@ import {
 
 const MANUAL_USAGE_SETTING_LABEL = "Manual quota refresh" as const;
 const MANUAL_USAGE_SETTING_DESCRIPTION =
-  "Allow explicit Refresh actions in Provider usage to run `agy -p /usage` (5-minute cooldown after a successful read). Background polling is always disabled." as const;
+  "Allow explicit Refresh actions in Provider usage to run `agy usage --json` (falling back to `agy -p /usage` on older CLIs; 5-minute cooldown after a successful read). Background polling is always disabled." as const;
 const ENABLED_SETTING_LABEL = "Auto-compact idle threads" as const;
 const ENABLED_SETTING_DESCRIPTION =
   "Compact idle Antigravity threads between turns once context usage reaches the token threshold. Never steers active turns or sends synthetic continuation prompts; manual /compact stays available." as const;

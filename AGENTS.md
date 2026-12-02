@@ -22,7 +22,7 @@ bb loads three bundles from `package.json` → `bb`:
 | `src/icon-spec.ts`, `icons/*.svg` | web UI / static | Shared `16x16` icon geometry and palette (checked for parity in smoke) |
 | `src/provider-bridge.ts`, `src/gemini-policy.ts`, `src/model-list*.ts`, `src/acp-discovery-client.ts`, `src/process-stop.ts` | host daemon | Direct Gemini-only `model/list` ACP discovery (zero non-Gemini config probes), Gemini allowlist policy, neutral process teardown, and fail-closed `thread/*`/`turn/*` guard |
 | `src/dialect.ts` | host daemon | Non-spawning `readAccount`/bridge `readUsage`, `gemini-4-neon` `xhigh` default, private host usage reader |
-| `src/usage.ts`, `src/usage-exec.ts` | host daemon | Portable streaming `agy -p /usage`, early OAuth stop, `AgyUsageFailureKind`, bucket normalization |
+| `src/usage.ts`, `src/usage-exec.ts`, `src/usage-exec-policy.ts` | host daemon | Portable streaming `agy usage --json` (with `< 1.5.22` `-p /usage` fallback), dual-stream early auth stop, `AgyUsageFailureKind`, bucket normalization |
 | `src/usage-source.ts`, `src/usage-rpc-contract.ts` | bb server | `provider-usage.v1` + private host RPC schemas, label mapping, manual-only refresh gate, 5-min cooldown |
 | `src/auto-compact*.ts` | bb server | Event analysis, idle policy, bounded LRU state, bounded idle reads, SDK transport, coordinator + registration |
 | `skills/agy-provider/SKILL.md` | bb skill loader | Provider, quota, and compaction configuration reference for sessions |
@@ -40,7 +40,8 @@ of each file.
 - **No marketplace collision:** The id `antigravity` belongs to another
   marketplace plugin. Never use it.
 - **Credential isolation:** Credentials stay inside the `agy` CLI. This plugin
-  spawns only `agy acp` and explicit manual `agy -p /usage --output-format json`
+  spawns only `agy acp` and explicit manual `agy usage --json` (falling back
+  once to `agy -p /usage --output-format json` on older `agy < 1.5.22`)
   via `experimental_spawnPortableProcess`. Never read, store, or log tokens,
   account emails, or child `stderr` OAuth URLs.
 - **Strict Gemini-only bridge:** `src/provider-bridge.ts` handles `model/list`
@@ -51,17 +52,19 @@ of each file.
   IDs as defense in depth.
 - **Zero background polling or synthetic continuations:** `UsageSource.collect`
   with `refresh: false` and `dialect.maintenance.readAccount()` must never spawn
-  `agy -p /usage`. Manual refresh enforces `MANUAL_USAGE_COOLDOWN_MS` (5 min)
-  after successful reads and respects `manualUsageRefreshEnabled`. Auto-compact
-  defaults to `true` (`250000` tokens, idle-only between turns), never
-  subscribes to `experimental_thread.events`, and never calls `threads.send`.
+  `agy usage` (or legacy `agy -p /usage`). Manual refresh enforces
+  `MANUAL_USAGE_COOLDOWN_MS` (5 min) after successful reads and respects
+  `manualUsageRefreshEnabled`. Auto-compact defaults to `true` (`250000`
+  tokens, idle-only between turns), never subscribes to
+  `experimental_thread.events`, and never calls `threads.send`.
 - **Fail-closed health & installers:** `readAccount` checks local executable
   resolution (`resolveCommand(AGY_COMMAND)`) and throws
   `AgyAccountProbeError("not_installed")` when missing. Keep
   `maintenance.installation: false` so BB never runs remote installer scripts.
 - **Bounded subprocesses:** Every manual `agy` quota probe enforces
   `USAGE_TIMEOUT_MS`, `USAGE_MAX_BUFFER_BYTES`, `USAGE_KILL_SETTLE_TIMEOUT_MS`,
-  and immediate stop once `AGY_AUTH_REQUIRED_MARKER` appears on `stdout`.
+  and immediate stop once any `AGY_USAGE_AUTH_MARKERS` string appears on
+  `stdout` or `stderr`.
 - **TypeScript & size gates:** `tsconfig.json` enables `erasableSyntaxOnly: true`
   so Node `>=22.18` (`engines.node`) runs TypeScript contributor scripts
   directly without a build step (bb executes built plugin bundles inside its own

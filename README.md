@@ -39,8 +39,8 @@ side.
   bridge before they reach `agy acp`. When supported, `gemini-4-neon` defaults
   to `xhigh` reasoning effort.
 - **No background polling:** Passive UI loads and provider health checks never
-  spawn `agy -p /usage`. Quota is fetched only when you click **Refresh**, with
-  a 5-minute cooldown after a successful read.
+  spawn `agy usage` (or legacy `agy -p /usage`). Quota is fetched only when you
+  click **Refresh**, with a 5-minute cooldown after a successful read.
 - **Idle-only compaction:** Automatic compaction defaults to enabled at
   `250000` tokens between turns and never steers active turns or sends
   synthetic continuation prompts.
@@ -91,10 +91,11 @@ bb plugin build . && bb plugin reload agy
   `gemini-4-neon`, keeps `readAccount` non-spawning, and exposes a private host
   RPC for manual quota reads so generic `system/usage-limits` callers cannot
   bypass `UsageSource`.
-- **`src/usage.ts`, `src/usage-exec.ts`**: Spawns
-  `agy -p /usage --output-format json` on explicit manual refresh with GUI
-  `PATH` fallbacks, immediate stop on signed-out OAuth output, and typed
-  failure classification.
+- **`src/usage.ts`, `src/usage-exec.ts`, `src/usage-exec-policy.ts`**: Spawns
+  `agy usage --json` (falling back once to `agy -p /usage --output-format json`
+  on older `agy < 1.5.22`) on explicit manual refresh with GUI `PATH` fallbacks,
+  dual-stream `stdout`/`stderr` signed-out detection, and typed failure
+  classification.
 - **`src/usage-source.ts`, `src/usage-rpc-contract.ts`**: Defines the
   `provider-usage.v1` schema and window mappers with passive-polling suppression
   and a 5-minute cooldown between successful manual refreshes.

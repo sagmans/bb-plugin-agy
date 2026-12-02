@@ -2,7 +2,7 @@
  * Contributes Antigravity-specific ACP dialect hooks (binary-presence health
  * checks, `gemini-4-neon` `xhigh` default reasoning, and defense-in-depth
  * non-Gemini compliance warnings) alongside a private cached host quota reader
- * so BB core's generic `system/usage-limits` endpoint never spawns `agy -p /usage`.
+ * so BB core's generic `system/usage-limits` endpoint never spawns `agy usage`.
  */
 
 import {
@@ -193,7 +193,7 @@ export function createHostUsageReader(
 
 /**
  * Builds an isolated Antigravity ACP dialect whose `readAccount` verifies
- * executable presence without spawning `agy -p /usage` and whose bridge
+ * executable presence without spawning `agy usage` and whose bridge
  * `readUsage` returns `{ supported: false }` so generic `system/usage-limits`
  * calls cannot bypass `UsageSource`'s manual-refresh and cooldown gates.
  */
@@ -211,7 +211,7 @@ export function createAntigravityDialect(
       // `maintenance.installation: false` so BB never runs remote shell scripts.
       installer: () =>
         experimental_downloadedInstallerCommand(AGY_INSTALLER_URL),
-      // Check CLI presence without spawning `agy -p /usage`; interactive `agy acp`
+      // Check CLI presence without spawning `agy usage`; interactive `agy acp`
       // sessions surface exact authentication errors if credentials expire.
       readAccount: async () => {
         const resolved = await resolveCommand(AGY_COMMAND);

@@ -23,7 +23,7 @@ bb plugin config agy set autoCompactTokenThreshold 250000
 
 | Setting | Type | Default | Constraints |
 | --- | --- | --- | --- |
-| `manualUsageRefreshEnabled` | boolean | `true` | Gates explicit Refresh reads (`agy -p /usage`) |
+| `manualUsageRefreshEnabled` | boolean | `true` | Gates explicit Refresh reads (`agy usage --json`) |
 | `autoCompactEnabled` | boolean | `true` | Idle-only compaction between turns |
 | `autoCompactTokenThreshold` | integer | `250000` | Whole tokens in `[1000, 2000000]` |
 
@@ -38,7 +38,8 @@ bb plugin config agy set autoCompactTokenThreshold 250000
   Google's updated Antigravity Terms of Service. Never extract OAuth tokens,
   proxy raw model calls, or pool accounts across users.
 - **Manual-only quota checks:** Passive UI loads and provider health checks
-  never spawn `agy -p /usage`. Clicking **Refresh** triggers a quota read only
+  never spawn `agy usage` (or legacy `agy -p /usage`). Clicking **Refresh**
+  triggers a quota read only
   when `manualUsageRefreshEnabled` is `true`, with a 5-minute cooldown after a
   successful read.
 - **Idle-only compaction:** Active turns are never steered and zero synthetic

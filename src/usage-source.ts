@@ -2,7 +2,7 @@
  * Serves BB's discoverable `provider-usage.v1` RPC handlers for Antigravity
  * with manual-only quota collection over the plugin's private host RPC so
  * passive UI loads, background timers, and generic `system/usage-limits`
- * callers never spawn `agy -p /usage`.
+ * callers never spawn `agy usage`.
  */
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -196,7 +196,7 @@ export class UsageSource {
     return { hostId, previous, connected };
   }
 
-  /** Serves passive reads without ever spawning `agy -p /usage` or querying settings on cache hits. */
+  /** Serves passive reads without ever spawning `agy usage` or querying settings on cache hits. */
   private async loadPassive(id: string): Promise<ResourceUsage> {
     const { previous, connected } = await this.resolveHostContext(id);
     if (!connected) {
@@ -247,7 +247,7 @@ export class UsageSource {
 
 /**
  * Registers the `provider-usage.v1` RPC source backed by the plugin's private
- * host RPC so only explicit manual refreshes can spawn `agy -p /usage`.
+ * host RPC so only explicit manual refreshes can spawn `agy usage`.
  */
 export function registerUsageSource(
   bb: BbPluginApi,

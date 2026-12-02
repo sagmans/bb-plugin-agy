@@ -27,11 +27,13 @@ Include reproduction steps, affected commit SHA or version tag, and impact.
 - **Zero credential handling:** OAuth tokens, refresh tokens, account emails,
   and browser sign-in URLs stay inside the `agy` CLI credential store. This
   plugin invokes only unmodified `agy acp` and explicit manual
-  `agy -p /usage --output-format json` — never extracting OAuth tokens or
-  acting as a raw model proxy.
+  `agy usage --json` (falling back once to `agy -p /usage --output-format json`
+  on older `agy < 1.5.22`) — never extracting OAuth tokens or acting as a raw
+  model proxy.
 - **No background polling or synthetic turn loops:** Passive usage reads
   (`refresh: false`), `readAccount` health checks, and generic
-  `system/usage-limits` calls never spawn `agy -p /usage`. Explicit manual
+  `system/usage-limits` calls never spawn `agy usage` or `agy -p /usage`.
+  Explicit manual
   refreshes invoke the plugin's private host RPC only after enforcing a 5-minute
   cooldown and the `manualUsageRefreshEnabled` toggle. Idle-only
   auto-compaction runs between turns (default `250000` tokens) and never steers
@@ -49,7 +51,7 @@ Include reproduction steps, affected commit SHA or version tag, and impact.
   can print OAuth URLs there.
 - **Bounded subprocesses:** Every manual quota probe enforces a hard runtime
   deadline, a `1 MiB` stdio buffer ceiling, portable process-tree termination,
-  and immediate stop on signed-out OAuth output.
+  and immediate stop on signed-out output across both `stdout` and `stderr`.
 - **Fail-closed provider health:** Host `readAccount` checks local `agy`
   executable resolution without spawning remote usage probes and throws
   `AgyAccountProbeError("not_installed")` when missing.
