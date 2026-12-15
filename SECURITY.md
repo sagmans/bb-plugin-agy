@@ -7,8 +7,8 @@ the next signed SemVer tag.
 
 | Version | Supported |
 | --- | --- |
-| `main` / latest `0.4.x` tag | Yes |
-| `< 0.4.0` | Upgrade to latest |
+| `main` / latest `0.5.x` tag | Yes |
+| `< 0.5.0` | Upgrade to latest |
 
 ## Reporting a vulnerability
 
