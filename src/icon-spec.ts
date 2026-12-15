@@ -1,7 +1,7 @@
 /**
- * Centralizes the original neutral community glyph geometry, palette, and slot
- * identifiers so static SVG assets and React icon rendering stay synchronized
- * without redistributing third-party trademarked artwork.
+ * Centralizes the original community glyph geometry, rainbow-and-gem linear
+ * gradient specs, and slot identifiers so static SVG assets and React icon
+ * rendering stay synchronized without redistributing third-party artwork.
  */
 
 import {
@@ -45,16 +45,72 @@ export const COMMUNITY_ICON_VIEWBOX = "0 0 16 16" as const;
  */
 export const COMMUNITY_ICON_INTRINSIC_DIMENSION = 1 as const;
 
-/** Original geometric upward chevron representing the community ACP provider. */
-export const COMMUNITY_ICON_CHEVRON_PATH =
-  "M8 1.5L14 13.5H11.3L8 6.9L4.7 13.5H2L8 1.5Z" as const;
+/** Keeps gradient endpoints locked to the 16x16 icon coordinate grid across layers. */
+const COMMUNITY_ICON_GRADIENT_UNITS = "userSpaceOnUse" as const;
 
-/** Original centered geometric diamond paired with the outer chevron. */
-export const COMMUNITY_ICON_DIAMOND_PATH =
-  "M8 10L9.75 12L8 14L6.25 12L8 10Z" as const;
+/** Single stop inside a shared linear SVG gradient definition. */
+interface LinearGradientStop {
+  readonly offset: string;
+  readonly stopColor: string;
+}
 
-/** Neutral indigo-slate primary fill shared by the React component and logo SVG. */
-export const COMMUNITY_ICON_PRIMARY_FILL = PROVIDER_ICON_TINT;
+/** Coordinates and color stops shared by `app.tsx` and `icons/antigravity-logo.svg`. */
+interface LinearGradientSpec {
+  readonly x1: string;
+  readonly y1: string;
+  readonly x2: string;
+  readonly y2: string;
+  readonly gradientUnits: typeof COMMUNITY_ICON_GRADIENT_UNITS;
+  readonly stops: readonly LinearGradientStop[];
+}
 
-/** Neutral slate accent fill shared by the React component and logo SVG. */
-export const COMMUNITY_ICON_ACCENT_FILL = "#64748B" as const;
+/** Pairs one icon path with its gradient suffix and paint-server definition. */
+interface CommunityIconLayer {
+  readonly idSuffix: string;
+  readonly path: string;
+  readonly gradient: LinearGradientSpec;
+}
+
+/** Namespaces static `<linearGradient>` IDs inside `icons/antigravity-logo.svg`. */
+export const LOGO_SVG_ID_PREFIX = "agy-logo" as const;
+
+/**
+ * Ordered glyph layers rendered identically by `app.tsx` and
+ * `icons/antigravity-logo.svg`: an end-to-end horizontal rainbow chevron paired
+ * with a contrasting vertical pink-to-indigo center diamond.
+ */
+export const COMMUNITY_ICON_LAYERS: readonly CommunityIconLayer[] = [
+  {
+    idSuffix: "chevron",
+    path: "M8 1.5L14 13.5H11.3L8 6.9L4.7 13.5H2L8 1.5Z",
+    gradient: {
+      x1: "2",
+      y1: "8",
+      x2: "14",
+      y2: "8",
+      gradientUnits: COMMUNITY_ICON_GRADIENT_UNITS,
+      stops: [
+        { offset: "0%", stopColor: "#EF4444" },
+        { offset: "25%", stopColor: "#F59E0B" },
+        { offset: "50%", stopColor: "#10B981" },
+        { offset: "75%", stopColor: "#3B82F6" },
+        { offset: "100%", stopColor: "#8B5CF6" },
+      ],
+    },
+  },
+  {
+    idSuffix: "diamond",
+    path: "M8 10L9.75 12L8 14L6.25 12L8 10Z",
+    gradient: {
+      x1: "8",
+      y1: "10",
+      x2: "8",
+      y2: "14",
+      gradientUnits: COMMUNITY_ICON_GRADIENT_UNITS,
+      stops: [
+        { offset: "0%", stopColor: "#EC4899" },
+        { offset: "100%", stopColor: PROVIDER_ICON_TINT },
+      ],
+    },
+  },
+];

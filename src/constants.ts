@@ -145,10 +145,10 @@ export const ICON_NAME = PROVIDER_ID;
 export const DECLARED_PLUGIN_ICON_NAME = `${PROVIDER_ID}/${ICON_NAME}` as const;
 
 /**
- * Tints BB's CSS mask fallback in the plugin's neutral indigo-slate accent
- * before the deferred `app.js` bundle mounts the React SVG component.
+ * Tints BB's CSS mask fallback in the diamond gradient's indigo accent before
+ * the deferred `app.js` bundle mounts the rainbow React SVG component.
  */
-export const PROVIDER_ICON_TINT = "#4F46E5" as const;
+export const PROVIDER_ICON_TINT = "#6366F1" as const;
 
 /**
  * Window label tokens shared by the host (`usage.ts`, which builds labels) and

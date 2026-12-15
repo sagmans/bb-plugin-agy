@@ -15,11 +15,9 @@ import {
 } from "../src/constants.ts";
 import { antigravityDialect } from "../src/dialect.ts";
 import {
-  COMMUNITY_ICON_ACCENT_FILL,
-  COMMUNITY_ICON_CHEVRON_PATH,
-  COMMUNITY_ICON_DIAMOND_PATH,
-  COMMUNITY_ICON_PRIMARY_FILL,
+  COMMUNITY_ICON_LAYERS,
   COMMUNITY_ICON_VIEWBOX,
+  LOGO_SVG_ID_PREFIX,
 } from "../src/icon-spec.ts";
 import { runAutoCompactSmokeScenarios } from "./smoke-auto-compact.ts";
 import { runProviderBridgeSmokeScenarios } from "./smoke-provider-bridge.ts";
@@ -33,6 +31,10 @@ const MASK_SVG_URL = new URL("../icons/antigravity.svg", import.meta.url);
 const LOGO_SVG_URL = new URL("../icons/antigravity-logo.svg", import.meta.url);
 const UTF8_ENCODING = "utf8" as const;
 const PACKAGE_NAME_PREFIX = "bb-plugin-" as const;
+const MASK_SVG_SIZE = 16 as const;
+const LOGO_SVG_SIZE = 64 as const;
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg" as const;
+const CRLF_PATTERN = /\r\n/gu;
 const GEMINI_MODEL_ID = "gemini-4-neon" as const;
 const CLAUDE_MODEL_ID = "claude-opus-5-5" as const;
 const GPT_MODEL_ID = "gpt-oss-120b-medium" as const;
@@ -49,7 +51,55 @@ const manifestSchema = z.object({
   }),
 });
 
-/** Verifies manifest identifiers and SVG geometry/color parity with `src/icon-spec.ts`. */
+/** Normalizes line endings so Windows checkouts compare identically against projected SVG markup. */
+function normalizeNewlines(value: string): string {
+  return value.replace(CRLF_PATTERN, "\n");
+}
+
+/** Wraps projected SVG body lines inside the canonical root `<svg>` envelope. */
+function wrapSvg(size: number, bodyLines: readonly string[]): string {
+  return [
+    `<svg width="${size}" height="${size}" viewBox="${COMMUNITY_ICON_VIEWBOX}" fill="none" xmlns="${SVG_NAMESPACE}">`,
+    ...bodyLines,
+    "</svg>",
+  ].join("\n");
+}
+
+/** Projects the exact monochrome `icons/antigravity.svg` mask expected from `src/icon-spec.ts`. */
+function renderExpectedMaskSvg(): string {
+  return wrapSvg(
+    MASK_SVG_SIZE,
+    COMMUNITY_ICON_LAYERS.map(
+      ({ path }) => `  <path d="${path}" fill="currentColor"/>`,
+    ),
+  );
+}
+
+/** Projects the exact full-color `icons/antigravity-logo.svg` expected from `src/icon-spec.ts`. */
+function renderExpectedLogoSvg(): string {
+  const gradientLines = COMMUNITY_ICON_LAYERS.flatMap(
+    ({ idSuffix, gradient }) => [
+      `    <linearGradient id="${LOGO_SVG_ID_PREFIX}-${idSuffix}" x1="${gradient.x1}" y1="${gradient.y1}" x2="${gradient.x2}" y2="${gradient.y2}" gradientUnits="${gradient.gradientUnits}">`,
+      ...gradient.stops.map(
+        ({ offset, stopColor }) =>
+          `      <stop offset="${offset}" stop-color="${stopColor}"/>`,
+      ),
+      "    </linearGradient>",
+    ],
+  );
+  const pathLines = COMMUNITY_ICON_LAYERS.map(
+    ({ idSuffix, path }) =>
+      `  <path d="${path}" fill="url(#${LOGO_SVG_ID_PREFIX}-${idSuffix})"/>`,
+  );
+  return wrapSvg(LOGO_SVG_SIZE, [
+    "  <defs>",
+    ...gradientLines,
+    "  </defs>",
+    ...pathLines,
+  ]);
+}
+
+/** Verifies manifest identifiers and exact static SVG parity with `src/icon-spec.ts`. */
 async function runManifestAndSvgParity(expect: ExpectFn): Promise<void> {
   const [manifestRaw, maskSvg, logoSvg] = await Promise.all([
     readFile(PACKAGE_JSON_URL, UTF8_ENCODING),
@@ -72,21 +122,16 @@ async function runManifestAndSvgParity(expect: ExpectFn): Promise<void> {
     },
   );
 
-  const svgAligned =
-    maskSvg.includes(`viewBox="${COMMUNITY_ICON_VIEWBOX}"`) &&
-    maskSvg.includes(COMMUNITY_ICON_CHEVRON_PATH) &&
-    maskSvg.includes(COMMUNITY_ICON_DIAMOND_PATH) &&
-    logoSvg.includes(`viewBox="${COMMUNITY_ICON_VIEWBOX}"`) &&
-    logoSvg.includes(COMMUNITY_ICON_CHEVRON_PATH) &&
-    logoSvg.includes(COMMUNITY_ICON_DIAMOND_PATH) &&
-    logoSvg.includes(COMMUNITY_ICON_PRIMARY_FILL) &&
-    logoSvg.includes(COMMUNITY_ICON_ACCENT_FILL) &&
-    !logoSvg.includes("radialGradient");
+  const maskAligned =
+    normalizeNewlines(maskSvg).trim() === renderExpectedMaskSvg();
+  const logoAligned =
+    normalizeNewlines(logoSvg).trim() === renderExpectedLogoSvg();
 
-  expect("svg-spec-parity", svgAligned, {
+  expect("svg-spec-parity", maskAligned && logoAligned, {
     viewBox: COMMUNITY_ICON_VIEWBOX,
-    primaryFill: COMMUNITY_ICON_PRIMARY_FILL,
-    accentFill: COMMUNITY_ICON_ACCENT_FILL,
+    layerIds: COMMUNITY_ICON_LAYERS.map((layer) => layer.idSuffix),
+    maskAligned,
+    logoAligned,
   });
 }
 
