@@ -6,13 +6,18 @@ set -euo pipefail
 readonly check_timeout=60
 root=$(git rev-parse --show-toplevel)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/agy-staged.XXXXXX")
+# Only this run's indexed copy is temporary; guard the name before removal.
+# shellcheck disable=SC2329  # Invoked via EXIT trap.
 cleanup() {
-	# Only this run's indexed copy is temporary; guard the name before removal.
-	if [[ -d "$scratch" && "${scratch##*/}" == agy-staged.* ]]; then
-		rm -r -- "$scratch"
+	if [[ -d "${scratch:-}" && "${scratch##*/}" == agy-staged.* ]]; then
+		rm -rf -- "$scratch"
 	fi
 }
 trap cleanup EXIT
+trap 'exit "$SIGNAL_STATUS_HUP"' HUP
+trap 'exit "$SIGNAL_STATUS_INT"' INT
+trap 'exit "$SIGNAL_STATUS_TERM"' TERM
+scratch=$(cd -P -- "$scratch" && pwd -P)
 # Reject symlinks before extraction so a staged file cannot redirect a scanner outside this copy.
 staged_git ls-files --stage >"$scratch/index-modes"
 if grep -q '^120000 ' "$scratch/index-modes"; then
